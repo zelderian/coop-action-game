@@ -11,6 +11,9 @@
 #include "EnhancedInputSubsystems.h"
 #include "InputActionValue.h"
 #include "igrulia.h"
+#include "AbilitySystemComponent.h"
+#include "igruliaAttributeSet.h"
+#include "Engine/Engine.h"
 
 AigruliaCharacter::AigruliaCharacter()
 {
@@ -30,6 +33,7 @@ AigruliaCharacter::AigruliaCharacter()
 	// instead of recompiling to adjust them
 	GetCharacterMovement()->JumpZVelocity = 500.f;
 	GetCharacterMovement()->AirControl = 0.35f;
+	JumpMaxCount = 2;
 	GetCharacterMovement()->MaxWalkSpeed = 500.f;
 	GetCharacterMovement()->MinAnalogWalkSpeed = 20.f;
 	GetCharacterMovement()->BrakingDecelerationWalking = 2000.f;
@@ -46,8 +50,78 @@ AigruliaCharacter::AigruliaCharacter()
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
+	// --- GAS ---
+	AbilitySystemComponent = CreateDefaultSubobject<UAbilitySystemComponent>(TEXT("AbilitySystemComponent"));
+	AbilitySystemComponent->SetIsReplicated(true);
+	// Mixed: власник отримує повні дані ефектів, решта мінімум (рекомендовано для гравців)
+	AbilitySystemComponent->SetReplicationMode(EGameplayEffectReplicationMode::Mixed);
+
+	AttributeSet = CreateDefaultSubobject<UigruliaAttributeSet>(TEXT("AttributeSet"));
+
 	// Note: The skeletal mesh and anim blueprint references on the Mesh component (inherited from Character) 
 	// are set in the derived blueprint asset named ThirdPersonCharacter (to avoid direct content references in C++)
+}
+
+UAbilitySystemComponent* AigruliaCharacter::GetAbilitySystemComponent() const
+{
+	return AbilitySystemComponent;
+}
+
+void AigruliaCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+
+	// Клієнт і сервер: власник і аватар - цей персонаж
+	if (AbilitySystemComponent)
+	{
+		AbilitySystemComponent->InitAbilityActorInfo(this, this);
+	}
+
+	// ТИМЧАСОВО: зелений напис при старті = нова версія коду працює
+	if (GEngine && AttributeSet)
+	{
+		GEngine->AddOnScreenDebugMessage(-1, 8.f, FColor::Green,
+			FString::Printf(TEXT("GAS OK [%s] Health=%.0f"),
+				HasAuthority() ? TEXT("SERVER") : TEXT("CLIENT"),
+				AttributeSet->GetHealth()));
+	}
+}
+
+void AigruliaCharacter::PossessedBy(AController* NewController)
+{
+	Super::PossessedBy(NewController);
+
+	// Сервер: повторна ініціалізація, коли з'явився контролер
+	if (AbilitySystemComponent)
+	{
+		AbilitySystemComponent->InitAbilityActorInfo(this, this);
+	}
+}
+
+void AigruliaCharacter::TestDamage()
+{
+	// Виконується там, де ввели команду (клієнт чи хост), і просить сервер змінити HP
+	Server_TestDamage();
+}
+
+void AigruliaCharacter::Server_TestDamage_Implementation()
+{
+	if (AbilitySystemComponent)
+	{
+		AbilitySystemComponent->ApplyModToAttributeUnsafe(
+			UigruliaAttributeSet::GetHealthAttribute(), EGameplayModOp::Additive, -10.f);
+	}
+}
+
+void AigruliaCharacter::ShowHealth()
+{
+	if (GEngine && AttributeSet)
+	{
+		GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Yellow,
+			FString::Printf(TEXT("[%s] Health=%.0f Stamina=%.0f"),
+				HasAuthority() ? TEXT("SERVER") : TEXT("CLIENT"),
+				AttributeSet->GetHealth(), AttributeSet->GetStamina()));
+	}
 }
 
 void AigruliaCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)

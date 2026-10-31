@@ -4,12 +4,15 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
+#include "AbilitySystemInterface.h"
 #include "Logging/LogMacros.h"
 #include "igruliaCharacter.generated.h"
 
 class USpringArmComponent;
 class UCameraComponent;
 class UInputAction;
+class UAbilitySystemComponent;
+class UigruliaAttributeSet;
 struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
@@ -17,9 +20,10 @@ DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 /**
  *  A simple player-controllable third person character
  *  Implements a controllable orbiting camera
+ *  + Gameplay Ability System (GAS)
  */
 UCLASS(abstract)
-class AigruliaCharacter : public ACharacter
+class AigruliaCharacter : public ACharacter, public IAbilitySystemInterface
 {
 	GENERATED_BODY()
 
@@ -30,7 +34,15 @@ class AigruliaCharacter : public ACharacter
 	/** Follow camera */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
 	UCameraComponent* FollowCamera;
-	
+
+	/** Ability System Component (GAS) */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Abilities", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UAbilitySystemComponent> AbilitySystemComponent;
+
+	/** Атрибути (HP, витривалість) */
+	UPROPERTY()
+	TObjectPtr<UigruliaAttributeSet> AttributeSet;
+
 protected:
 
 	/** Jump Input Action */
@@ -52,9 +64,31 @@ protected:
 public:
 
 	/** Constructor */
-	AigruliaCharacter();	
+	AigruliaCharacter();
+
+	/** IAbilitySystemInterface */
+	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
+
+	UFUNCTION(BlueprintPure, Category="Abilities")
+	const UigruliaAttributeSet* GetAttributeSet() const { return AttributeSet; }
+
+	/** ТИМЧАСОВО: консольна команда для перевірки реплікації HP (видалимо на кроці 1.4) */
+	UFUNCTION(Exec)
+	void TestDamage();
+
+	UFUNCTION(Server, Reliable)
+	void Server_TestDamage();
+
+	/** ТИМЧАСОВО: показує HP цього персонажа на екрані (видалимо на кроці 1.4) */
+	UFUNCTION(Exec)
+	void ShowHealth();
 
 protected:
+
+	virtual void BeginPlay() override;
+
+	/** Викликається на сервері, коли контролер бере персонажа під керування */
+	virtual void PossessedBy(AController* NewController) override;
 
 	/** Initialize input action bindings */
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
@@ -93,4 +127,3 @@ public:
 	/** Returns FollowCamera subobject **/
 	FORCEINLINE class UCameraComponent* GetFollowCamera() const { return FollowCamera; }
 };
-
