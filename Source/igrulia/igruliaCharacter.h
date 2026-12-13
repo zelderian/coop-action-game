@@ -12,8 +12,10 @@ class USpringArmComponent;
 class UCameraComponent;
 class UInputAction;
 class UAbilitySystemComponent;
+class UGameplayAbility;
 class UigruliaAttributeSet;
 struct FInputActionValue;
+struct FOnAttributeChangeData;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 
@@ -72,20 +74,47 @@ public:
 	UFUNCTION(BlueprintPure, Category="Abilities")
 	const UigruliaAttributeSet* GetAttributeSet() const { return AttributeSet; }
 
-	/** ТИМЧАСОВО: консольна команда для перевірки реплікації HP (видалимо на кроці 1.4) */
+	/** ТИМЧАСОВО: команда TestDamage завдає 25 шкоди собі через справжній ефект GE_Damage (прибрати, коли з'являться вороги) */
 	UFUNCTION(Exec)
 	void TestDamage();
 
 	UFUNCTION(Server, Reliable)
 	void Server_TestDamage();
 
-	/** ТИМЧАСОВО: показує HP цього персонажа на екрані (видалимо на кроці 1.4) */
-	UFUNCTION(Exec)
-	void ShowHealth();
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 protected:
 
+	/** Базова атака (видається на сервері при появі персонажа) */
+	UPROPERTY(EditDefaultsOnly, Category="Abilities")
+	TSubclassOf<UGameplayAbility> BasicAttackAbilityClass;
+
+	bool bAbilitiesGranted = false;
+
+	/** Смерть: стан реплікується, візуал (рэгдол) відтворюється на всіх машинах */
+	UPROPERTY(ReplicatedUsing = OnRep_Dead)
+	bool bDead = false;
+
+	UFUNCTION()
+	void OnRep_Dead();
+
+	/** Через скільки секунд гравець з'являється знову */
+	UPROPERTY(EditDefaultsOnly, Category = "Death")
+	float RespawnDelay = 3.f;
+
+	/** Сервер: реакція на зміну HP */
+	void OnHealthChanged(const FOnAttributeChangeData& Data);
+
+	/** Сервер: смерть і запуск відродження */
+	void Die();
+
+	/** Натискання кнопки атаки */
+	void Attack();
+
 	virtual void BeginPlay() override;
+
+	/** Клієнт: коли з'явився контролер, повторно ініціалізуємо GAS */
+	virtual void OnRep_Controller() override;
 
 	/** Викликається на сервері, коли контролер бере персонажа під керування */
 	virtual void PossessedBy(AController* NewController) override;

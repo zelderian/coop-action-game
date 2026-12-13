@@ -13,7 +13,15 @@
 #include "igrulia.h"
 #include "AbilitySystemComponent.h"
 #include "igruliaAttributeSet.h"
+#include "igruliaGA_BasicAttack.h"
+#include "Abilities/GameplayAbility.h"
 #include "Engine/Engine.h"
+#include "igruliaGE_Damage.h"
+#include "Net/UnrealNetwork.h"
+#include "TimerManager.h"
+#include "Engine/World.h"
+#include "GameFramework/GameModeBase.h"
+#include "GameFramework/PlayerController.h"
 
 AigruliaCharacter::AigruliaCharacter()
 {
@@ -58,6 +66,8 @@ AigruliaCharacter::AigruliaCharacter()
 
 	AttributeSet = CreateDefaultSubobject<UigruliaAttributeSet>(TEXT("AttributeSet"));
 
+	BasicAttackAbilityClass = UigruliaGA_BasicAttack::StaticClass();
+
 	// Note: The skeletal mesh and anim blueprint references on the Mesh component (inherited from Character) 
 	// are set in the derived blueprint asset named ThirdPersonCharacter (to avoid direct content references in C++)
 }
@@ -77,13 +87,11 @@ void AigruliaCharacter::BeginPlay()
 		AbilitySystemComponent->InitAbilityActorInfo(this, this);
 	}
 
-	// ТИМЧАСОВО: зелений напис при старті = нова версія коду працює
-	if (GEngine && AttributeSet)
+	// Смерть обробляє тільки сервер
+	if (HasAuthority() && AbilitySystemComponent)
 	{
-		GEngine->AddOnScreenDebugMessage(-1, 8.f, FColor::Green,
-			FString::Printf(TEXT("GAS OK [%s] Health=%.0f"),
-				HasAuthority() ? TEXT("SERVER") : TEXT("CLIENT"),
-				AttributeSet->GetHealth()));
+		AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
+			UigruliaAttributeSet::GetHealthAttribute()).AddUObject(this, &AigruliaCharacter::OnHealthChanged);
 	}
 }
 
@@ -95,6 +103,36 @@ void AigruliaCharacter::PossessedBy(AController* NewController)
 	if (AbilitySystemComponent)
 	{
 		AbilitySystemComponent->InitAbilityActorInfo(this, this);
+
+		// Видаємо навички тільки на сервері (власнику вони реплікуються самі)
+		if (HasAuthority() && !bAbilitiesGranted && BasicAttackAbilityClass)
+		{
+			AbilitySystemComponent->GiveAbility(FGameplayAbilitySpec(BasicAttackAbilityClass, 1, INDEX_NONE, this));
+			bAbilitiesGranted = true;
+		}
+	}
+}
+
+void AigruliaCharacter::OnRep_Controller()
+{
+	Super::OnRep_Controller();
+
+	if (AbilitySystemComponent)
+	{
+		AbilitySystemComponent->InitAbilityActorInfo(this, this);
+	}
+}
+
+void AigruliaCharacter::Attack()
+{
+	if (bDead)
+	{
+		return;
+	}
+
+	if (AbilitySystemComponent && BasicAttackAbilityClass)
+	{
+		AbilitySystemComponent->TryActivateAbilityByClass(BasicAttackAbilityClass);
 	}
 }
 
@@ -106,21 +144,97 @@ void AigruliaCharacter::TestDamage()
 
 void AigruliaCharacter::Server_TestDamage_Implementation()
 {
-	if (AbilitySystemComponent)
+	if (!AbilitySystemComponent || bDead)
 	{
-		AbilitySystemComponent->ApplyModToAttributeUnsafe(
-			UigruliaAttributeSet::GetHealthAttribute(), EGameplayModOp::Additive, -10.f);
+		return;
+	}
+
+	// Шкода йде тим самим шляхом, що й від ударів: ефект GE_Damage
+	FGameplayEffectContextHandle Context = AbilitySystemComponent->MakeEffectContext();
+	FGameplayEffectSpecHandle Spec = AbilitySystemComponent->MakeOutgoingSpec(UigruliaGE_Damage::StaticClass(), 1.f, Context);
+	if (Spec.IsValid())
+	{
+		Spec.Data->SetSetByCallerMagnitude(FGameplayTag::RequestGameplayTag(FName("Data.Damage")), -25.f);
+		AbilitySystemComponent->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
 	}
 }
 
-void AigruliaCharacter::ShowHealth()
+void AigruliaCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
-	if (GEngine && AttributeSet)
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(AigruliaCharacter, bDead);
+}
+
+void AigruliaCharacter::OnHealthChanged(const FOnAttributeChangeData& Data)
+{
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s Health %.0f -> %.0f"),
+		*GetName(), Data.OldValue, Data.NewValue);
+	if (Data.NewValue <= 0.f)
 	{
-		GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Yellow,
-			FString::Printf(TEXT("[%s] Health=%.0f Stamina=%.0f"),
-				HasAuthority() ? TEXT("SERVER") : TEXT("CLIENT"),
-				AttributeSet->GetHealth(), AttributeSet->GetStamina()));
+		Die();
+	}
+}
+
+void AigruliaCharacter::Die()
+{
+	if (bDead)
+	{
+		return;
+	}
+
+	bDead = true;
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s DIED, respawn in %.1f s"), *GetName(), RespawnDelay);
+	OnRep_Dead(); // на сервері OnRep не викликається сам
+
+	if (AbilitySystemComponent)
+	{
+		AbilitySystemComponent->AddLooseGameplayTag(FGameplayTag::RequestGameplayTag(FName("State.Dead")));
+	}
+
+	if (AController* DeadController = GetController())
+	{
+		DeadController->UnPossess();
+		if (APlayerController* PlayerController = Cast<APlayerController>(DeadController))
+		{
+			// Камера лишається на тілі, поки йде відродження
+			PlayerController->SetViewTarget(this);
+		}
+
+		// Через RespawnDelay GameMode створює нового персонажа на PlayerStart (з повним HP)
+		TWeakObjectPtr<AController> WeakController(DeadController);
+		FTimerHandle RespawnHandle;
+		GetWorldTimerManager().SetTimer(RespawnHandle, FTimerDelegate::CreateLambda([WeakController]()
+		{
+			if (AController* Controller = WeakController.Get())
+			{
+				if (UWorld* World = Controller->GetWorld())
+				{
+					if (AGameModeBase* GameMode = World->GetAuthGameMode())
+					{
+						if (!Controller->GetPawn())
+						{
+							GameMode->RestartPlayer(Controller);
+						}
+					}
+				}
+			}
+		}), RespawnDelay, false);
+	}
+
+	// Старе тіло зникає трохи пізніше за відродження
+	SetLifeSpan(RespawnDelay + 5.f);
+}
+
+void AigruliaCharacter::OnRep_Dead()
+{
+	if (bDead)
+	{
+		UE_LOG(Logigrulia, Log, TEXT("[TEST][%s] %s ragdoll (OnRep_Dead)"),
+			HasAuthority() ? TEXT("SERVER") : TEXT("CLIENT"), *GetName());
+		GetCharacterMovement()->DisableMovement();
+		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		GetMesh()->SetCollisionProfileName(TEXT("Ragdoll"));
+		GetMesh()->SetSimulatePhysics(true);
 	}
 }
 
@@ -139,6 +253,10 @@ void AigruliaCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 
 		// Looking
 		EnhancedInputComponent->BindAction(LookAction, ETriggerEvent::Triggered, this, &AigruliaCharacter::Look);
+
+		// Attack: ліва кнопка миші (запасна клавіша F). Пізніше перенесемо в Enhanced Input
+		PlayerInputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AigruliaCharacter::Attack);
+		PlayerInputComponent->BindKey(EKeys::F, IE_Pressed, this, &AigruliaCharacter::Attack);
 	}
 	else
 	{
