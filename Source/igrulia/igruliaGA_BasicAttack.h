@@ -12,6 +12,8 @@ class UigruliaGA_BasicAttack : public UGameplayAbility
 	GENERATED_BODY()
 
 public:
+	UigruliaGA_BasicAttack();
+
 	virtual void ActivateAbility(
 		const FGameplayAbilitySpecHandle Handle,
 		const FGameplayAbilityActorInfo* ActorInfo,

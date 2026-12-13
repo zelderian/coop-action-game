@@ -49,4 +49,13 @@ protected:
 	/** Returns true if the player should use UMG touch controls */
 	bool ShouldUseTouchControls() const;
 
+public:
+
+	/** ТИМЧАСОВО: підняти всіх у нокауті й повернути мертвих (працює і без тіла, тому живе в контролері) */
+	UFUNCTION(Exec)
+	void ReviveAll();
+
+	UFUNCTION(Server, Reliable)
+	void Server_ReviveAll();
+
 };

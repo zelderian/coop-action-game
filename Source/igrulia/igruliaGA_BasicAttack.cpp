@@ -1,7 +1,7 @@
 #include "igruliaGA_BasicAttack.h"
 #include "igrulia.h"
 #include "igruliaGE_Damage.h"
-#include "igruliaCharacter.h"
+#include "igruliaTags.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "Abilities/Tasks/AbilityTask_WaitDelay.h"
@@ -9,6 +9,16 @@
 #include "GameFramework/Controller.h"
 #include "Engine/World.h"
 #include "DrawDebugHelpers.h"
+
+UigruliaGA_BasicAttack::UigruliaGA_BasicAttack()
+{
+	// За цим тегом персонаж запускає атаку
+	SetAssetTags(FGameplayTagContainer(igruliaTags::AttackBasic()));
+
+	// У нокауті й мертвим бити не можна (теги реплікуються, тож клієнт теж не спробує)
+	ActivationBlockedTags.AddTag(igruliaTags::StateDowned());
+	ActivationBlockedTags.AddTag(igruliaTags::StateDead());
+}
 
 void UigruliaGA_BasicAttack::ActivateAbility(
 	const FGameplayAbilitySpecHandle Handle,
@@ -76,8 +86,6 @@ void UigruliaGA_BasicAttack::DoHitCheck()
 		FCollisionShape::MakeSphere(Radius), Params);
 
 	UAbilitySystemComponent* SourceASC = GetAbilitySystemComponentFromActorInfo();
-	const FGameplayTag DamageTag = FGameplayTag::RequestGameplayTag(FName("Data.Damage"));
-	const FGameplayTag DeadTag = FGameplayTag::RequestGameplayTag(FName("State.Dead"));
 
 	TSet<AActor*> Processed;
 	for (const FHitResult& Hit : Hits)
@@ -89,14 +97,14 @@ void UigruliaGA_BasicAttack::DoHitCheck()
 		}
 		Processed.Add(Target);
 
-		// Friendly fire вимкнено: по гравцях не б'ємо
-		if (Target->IsA<AigruliaCharacter>())
+		UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target);
+		if (!SourceASC || !TargetASC || TargetASC->HasMatchingGameplayTag(igruliaTags::StateDead()))
 		{
 			continue;
 		}
 
-		UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target);
-		if (!SourceASC || !TargetASC || TargetASC->HasMatchingGameplayTag(DeadTag))
+		// Friendly fire вимкнено: своїх (гравців, призваних) не б'ємо
+		if (igruliaTags::AreAllies(SourceASC, TargetASC))
 		{
 			continue;
 		}
@@ -106,7 +114,7 @@ void UigruliaGA_BasicAttack::DoHitCheck()
 		{
 			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s hits %s for %.0f"),
 				*GetNameSafe(Avatar), *GetNameSafe(Target), Damage);
-			Spec.Data->SetSetByCallerMagnitude(DamageTag, -Damage);
+			Spec.Data->SetSetByCallerMagnitude(igruliaTags::DataDamage(), -Damage);
 			SourceASC->ApplyGameplayEffectSpecToTarget(*Spec.Data.Get(), TargetASC);
 		}
 	}

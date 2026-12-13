@@ -12,12 +12,20 @@ class USpringArmComponent;
 class UCameraComponent;
 class UInputAction;
 class UAbilitySystemComponent;
-class UGameplayAbility;
 class UigruliaAttributeSet;
+class AigruliaPlayerState;
 struct FInputActionValue;
-struct FOnAttributeChangeData;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
+
+/** Стан життя гравця */
+UENUM(BlueprintType)
+enum class EigruliaLifeState : uint8
+{
+	Alive,
+	Downed,	// нокаут: повзе, чекає на напарника, таймер кровотечі
+	Dead	// остаточна смерть: тіло лежить, гравець дивиться очима напарника
+};
 
 /**
  *  A simple player-controllable third person character
@@ -36,14 +44,6 @@ class AigruliaCharacter : public ACharacter, public IAbilitySystemInterface
 	/** Follow camera */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
 	UCameraComponent* FollowCamera;
-
-	/** Ability System Component (GAS) */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Abilities", meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<UAbilitySystemComponent> AbilitySystemComponent;
-
-	/** Атрибути (HP, витривалість) */
-	UPROPERTY()
-	TObjectPtr<UigruliaAttributeSet> AttributeSet;
 
 protected:
 
@@ -68,11 +68,11 @@ public:
 	/** Constructor */
 	AigruliaCharacter();
 
-	/** IAbilitySystemInterface */
+	/** IAbilitySystemInterface: GAS живе в PlayerState, персонаж лише тіло (аватар) */
 	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
 
 	UFUNCTION(BlueprintPure, Category="Abilities")
-	const UigruliaAttributeSet* GetAttributeSet() const { return AttributeSet; }
+	const UigruliaAttributeSet* GetAttributeSet() const;
 
 	/** ТИМЧАСОВО: команда TestDamage завдає 25 шкоди собі через справжній ефект GE_Damage (прибрати, коли з'являться вороги) */
 	UFUNCTION(Exec)
@@ -82,42 +82,137 @@ public:
 	void Server_TestDamage();
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void Tick(float DeltaSeconds) override;
+
+	// ----- Стан життя -----
+
+	UFUNCTION(BlueprintPure, Category="Life")
+	EigruliaLifeState GetLifeState() const { return LifeState; }
+
+	UFUNCTION(BlueprintPure, Category="Life")
+	bool IsAlive() const { return LifeState == EigruliaLifeState::Alive; }
+
+	UFUNCTION(BlueprintPure, Category="Life")
+	bool IsDowned() const { return LifeState == EigruliaLifeState::Downed; }
+
+	float GetBleedOutRemaining() const { return BleedOutRemaining; }
+	float GetReviveProgress() const { return ReviveProgress; }
+	float GetReviveDuration() const { return ReviveDuration; }
+	float GetReviveRadius() const { return ReviveRadius; }
+	bool IsBeingRevived() const { return CurrentReviver != nullptr; }
+	APlayerState* GetDeadOwnerState() const { return DeadOwnerState; }
+
+	/** Сервер: реакція на зміну HP (викликає PlayerState) */
+	void HandleHealthChanged(float OldValue, float NewValue);
+
+	/** Сервер: шкода по гравцю в нокауті скорочує таймер кровотечі (викликає AttributeSet) */
+	void HandleDamageWhileDowned(float Damage);
+
+	/** Сервер: підняти з нокауту (напарник або налагоджувальна команда) */
+	void ReviveFromDowned();
 
 protected:
 
-	/** Базова атака (видається на сервері при появі персонажа) */
-	UPROPERTY(EditDefaultsOnly, Category="Abilities")
-	TSubclassOf<UGameplayAbility> BasicAttackAbilityClass;
+	// ----- Налаштування нокауту (числа підбираємо на тестах) -----
 
-	bool bAbilitiesGranted = false;
+	/** Скільки секунд гравець у нокауті, поки не помре остаточно */
+	UPROPERTY(EditDefaultsOnly, Category="Life")
+	float BleedOutDuration = 30.f;
 
-	/** Смерть: стан реплікується, візуал (рэгдол) відтворюється на всіх машинах */
-	UPROPERTY(ReplicatedUsing = OnRep_Dead)
-	bool bDead = false;
+	/** На скільки секунд скорочується таймер за 1 одиницю шкоди в нокауті */
+	UPROPERTY(EditDefaultsOnly, Category="Life")
+	float BleedOutSecondsPerDamage = 0.2f;
+
+	/** Скільки секунд напарник має утримувати кнопку */
+	UPROPERTY(EditDefaultsOnly, Category="Life")
+	float ReviveDuration = 3.f;
+
+	/** На якій відстані можна піднімати (см) */
+	UPROPERTY(EditDefaultsOnly, Category="Life")
+	float ReviveRadius = 200.f;
+
+	/** Частка HP після підйому */
+	UPROPERTY(EditDefaultsOnly, Category="Life", meta=(ClampMin="0.05", ClampMax="1.0"))
+	float ReviveHealthFraction = 0.3f;
+
+	/** Швидкість повзання в нокауті */
+	UPROPERTY(EditDefaultsOnly, Category="Life")
+	float DownedWalkSpeed = 120.f;
+
+	// ----- Реплікований стан -----
+
+	UPROPERTY(ReplicatedUsing = OnRep_LifeState)
+	EigruliaLifeState LifeState = EigruliaLifeState::Alive;
+
+	UPROPERTY(Replicated)
+	float BleedOutRemaining = 0.f;
+
+	UPROPERTY(Replicated)
+	float ReviveProgress = 0.f;
+
+	/** Хто зараз піднімає цього гравця */
+	UPROPERTY(Replicated)
+	TObjectPtr<AigruliaCharacter> CurrentReviver;
+
+	/** Сервер: кого піднімає цей гравець */
+	UPROPERTY()
+	TObjectPtr<AigruliaCharacter> ReviveTarget;
+
+	/** Сервер: чий це труп (для майбутнього відродження з остаточної смерті) */
+	UPROPERTY()
+	TObjectPtr<APlayerState> DeadOwnerState;
+
+	float DefaultWalkSpeed = 500.f;
+	int32 DefaultJumpMaxCount = 2;
 
 	UFUNCTION()
-	void OnRep_Dead();
+	void OnRep_LifeState();
 
-	/** Через скільки секунд гравець з'являється знову */
-	UPROPERTY(EditDefaultsOnly, Category = "Death")
-	float RespawnDelay = 3.f;
+	/** Застосувати рух, колізію і рэгдол під поточний стан (на всіх машинах) */
+	void ApplyLifeStateVisuals();
 
-	/** Сервер: реакція на зміну HP */
-	void OnHealthChanged(const FOnAttributeChangeData& Data);
+	/** Сервер: перейти в нокаут */
+	void EnterDowned();
 
-	/** Сервер: смерть і запуск відродження */
+	/** Сервер: остаточна смерть */
 	void Die();
+
+	/** Сервер: сповістити GameMode, що змінився стан (перевірка поразки) */
+	void NotifyLifeStateChanged();
+
+	/** Сервер: знайти найближчого напарника в нокауті */
+	AigruliaCharacter* FindDownedAllyInRange() const;
+
+	/** Сервер: припинити підйом, який веде цей гравець */
+	void StopReviving();
 
 	/** Натискання кнопки атаки */
 	void Attack();
 
+	/** Утримання кнопки підйому (E) */
+	void ReviveHoldStart();
+	void ReviveHoldEnd();
+
+	UFUNCTION(Server, Reliable)
+	void Server_SetReviveHeld(bool bHeld);
+
 	virtual void BeginPlay() override;
 
-	/** Клієнт: коли з'явився контролер, повторно ініціалізуємо GAS */
-	virtual void OnRep_Controller() override;
+	/** Клієнт: коли прийшов PlayerState, ініціалізуємо GAS з ним */
+	virtual void OnRep_PlayerState() override;
 
 	/** Викликається на сервері, коли контролер бере персонажа під керування */
 	virtual void PossessedBy(AController* NewController) override;
+
+	/** Підключити GAS з PlayerState до цього тіла */
+	void InitAbilityActorInfo();
+
+	/** Атака і підйом: Enhanced Input, якщо дії вказані в Blueprint, інакше запасні клавіші */
+	UPROPERTY(EditAnywhere, Category="Input")
+	UInputAction* AttackAction;
+
+	UPROPERTY(EditAnywhere, Category="Input")
+	UInputAction* ReviveAction;
 
 	/** Initialize input action bindings */
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;

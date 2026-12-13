@@ -1,6 +1,8 @@
 #include "igruliaAttributeSet.h"
 #include "Net/UnrealNetwork.h"
 #include "GameplayEffectExtension.h"
+#include "igruliaCharacter.h"
+#include "igruliaTags.h"
 
 UigruliaAttributeSet::UigruliaAttributeSet()
 {
@@ -43,6 +45,14 @@ void UigruliaAttributeSet::PostGameplayEffectExecute(const FGameplayEffectModCal
 	// Після ефектів (шкода, лікування) повертаємо значення в межі 0..Max
 	if (Data.EvaluatedData.Attribute == GetHealthAttribute())
 	{
+		// Гравець у нокауті: HP уже 0, шкода скорочує таймер кровотечі
+		if (Data.EvaluatedData.Magnitude < 0.f && Data.Target.HasMatchingGameplayTag(igruliaTags::StateDowned()))
+		{
+			if (AigruliaCharacter* Character = Cast<AigruliaCharacter>(Data.Target.GetAvatarActor()))
+			{
+				Character->HandleDamageWhileDowned(-Data.EvaluatedData.Magnitude);
+			}
+		}
 		SetHealth(FMath::Clamp(GetHealth(), 0.f, GetMaxHealth()));
 	}
 	else if (Data.EvaluatedData.Attribute == GetStaminaAttribute())

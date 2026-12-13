@@ -13,14 +13,13 @@
 #include "igrulia.h"
 #include "AbilitySystemComponent.h"
 #include "igruliaAttributeSet.h"
-#include "igruliaGA_BasicAttack.h"
-#include "Abilities/GameplayAbility.h"
-#include "Engine/Engine.h"
+#include "igruliaPlayerState.h"
+#include "igruliaGameMode.h"
+#include "igruliaTags.h"
 #include "igruliaGE_Damage.h"
 #include "Net/UnrealNetwork.h"
-#include "TimerManager.h"
 #include "Engine/World.h"
-#include "GameFramework/GameModeBase.h"
+#include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
 
 AigruliaCharacter::AigruliaCharacter()
@@ -58,15 +57,8 @@ AigruliaCharacter::AigruliaCharacter()
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
-	// --- GAS ---
-	AbilitySystemComponent = CreateDefaultSubobject<UAbilitySystemComponent>(TEXT("AbilitySystemComponent"));
-	AbilitySystemComponent->SetIsReplicated(true);
-	// Mixed: власник отримує повні дані ефектів, решта мінімум (рекомендовано для гравців)
-	AbilitySystemComponent->SetReplicationMode(EGameplayEffectReplicationMode::Mixed);
-
-	AttributeSet = CreateDefaultSubobject<UigruliaAttributeSet>(TEXT("AttributeSet"));
-
-	BasicAttackAbilityClass = UigruliaGA_BasicAttack::StaticClass();
+	// Tick потрібен лише серверу для нокауту (таймер і підйом)
+	PrimaryActorTick.bCanEverTick = true;
 
 	// Note: The skeletal mesh and anim blueprint references on the Mesh component (inherited from Character) 
 	// are set in the derived blueprint asset named ThirdPersonCharacter (to avoid direct content references in C++)
@@ -74,24 +66,40 @@ AigruliaCharacter::AigruliaCharacter()
 
 UAbilitySystemComponent* AigruliaCharacter::GetAbilitySystemComponent() const
 {
-	return AbilitySystemComponent;
+	// Мертве тіло вже без PlayerState, тому повертає nullptr і не приймає ударів
+	if (const AigruliaPlayerState* PS = GetPlayerState<AigruliaPlayerState>())
+	{
+		return PS->GetAbilitySystemComponent();
+	}
+	return nullptr;
+}
+
+const UigruliaAttributeSet* AigruliaCharacter::GetAttributeSet() const
+{
+	if (const AigruliaPlayerState* PS = GetPlayerState<AigruliaPlayerState>())
+	{
+		return PS->GetAttributeSet();
+	}
+	return nullptr;
 }
 
 void AigruliaCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// Клієнт і сервер: власник і аватар - цей персонаж
-	if (AbilitySystemComponent)
-	{
-		AbilitySystemComponent->InitAbilityActorInfo(this, this);
-	}
+	DefaultWalkSpeed = GetCharacterMovement()->MaxWalkSpeed;
+	DefaultJumpMaxCount = JumpMaxCount;
+}
 
-	// Смерть обробляє тільки сервер
-	if (HasAuthority() && AbilitySystemComponent)
+void AigruliaCharacter::InitAbilityActorInfo()
+{
+	// Власник GAS - PlayerState, аватар (тіло) - цей персонаж
+	if (AigruliaPlayerState* PS = GetPlayerState<AigruliaPlayerState>())
 	{
-		AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
-			UigruliaAttributeSet::GetHealthAttribute()).AddUObject(this, &AigruliaCharacter::OnHealthChanged);
+		if (UAbilitySystemComponent* ASC = PS->GetAbilitySystemComponent())
+		{
+			ASC->InitAbilityActorInfo(PS, this);
+		}
 	}
 }
 
@@ -99,40 +107,32 @@ void AigruliaCharacter::PossessedBy(AController* NewController)
 {
 	Super::PossessedBy(NewController);
 
-	// Сервер: повторна ініціалізація, коли з'явився контролер
-	if (AbilitySystemComponent)
+	// Сервер: тіло отримало гравця
+	InitAbilityActorInfo();
+	if (AigruliaPlayerState* PS = GetPlayerState<AigruliaPlayerState>())
 	{
-		AbilitySystemComponent->InitAbilityActorInfo(this, this);
-
-		// Видаємо навички тільки на сервері (власнику вони реплікуються самі)
-		if (HasAuthority() && !bAbilitiesGranted && BasicAttackAbilityClass)
-		{
-			AbilitySystemComponent->GiveAbility(FGameplayAbilitySpec(BasicAttackAbilityClass, 1, INDEX_NONE, this));
-			bAbilitiesGranted = true;
-		}
+		PS->InitializeAbilitySystem();
 	}
 }
 
-void AigruliaCharacter::OnRep_Controller()
+void AigruliaCharacter::OnRep_PlayerState()
 {
-	Super::OnRep_Controller();
+	Super::OnRep_PlayerState();
 
-	if (AbilitySystemComponent)
-	{
-		AbilitySystemComponent->InitAbilityActorInfo(this, this);
-	}
+	// Клієнт: PlayerState прийшов з мережі
+	InitAbilityActorInfo();
 }
 
 void AigruliaCharacter::Attack()
 {
-	if (bDead)
+	if (!IsAlive())
 	{
 		return;
 	}
 
-	if (AbilitySystemComponent && BasicAttackAbilityClass)
+	if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
 	{
-		AbilitySystemComponent->TryActivateAbilityByClass(BasicAttackAbilityClass);
+		ASC->TryActivateAbilitiesByTag(FGameplayTagContainer(igruliaTags::AttackBasic()));
 	}
 }
 
@@ -144,97 +144,319 @@ void AigruliaCharacter::TestDamage()
 
 void AigruliaCharacter::Server_TestDamage_Implementation()
 {
-	if (!AbilitySystemComponent || bDead)
+	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
+	if (!ASC || LifeState == EigruliaLifeState::Dead)
 	{
 		return;
 	}
 
 	// Шкода йде тим самим шляхом, що й від ударів: ефект GE_Damage
-	FGameplayEffectContextHandle Context = AbilitySystemComponent->MakeEffectContext();
-	FGameplayEffectSpecHandle Spec = AbilitySystemComponent->MakeOutgoingSpec(UigruliaGE_Damage::StaticClass(), 1.f, Context);
+	FGameplayEffectContextHandle Context = ASC->MakeEffectContext();
+	FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(UigruliaGE_Damage::StaticClass(), 1.f, Context);
 	if (Spec.IsValid())
 	{
-		Spec.Data->SetSetByCallerMagnitude(FGameplayTag::RequestGameplayTag(FName("Data.Damage")), -25.f);
-		AbilitySystemComponent->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
+		Spec.Data->SetSetByCallerMagnitude(igruliaTags::DataDamage(), -25.f);
+		ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
 	}
 }
 
 void AigruliaCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-	DOREPLIFETIME(AigruliaCharacter, bDead);
+	DOREPLIFETIME(AigruliaCharacter, LifeState);
+	DOREPLIFETIME(AigruliaCharacter, BleedOutRemaining);
+	DOREPLIFETIME(AigruliaCharacter, ReviveProgress);
+	DOREPLIFETIME(AigruliaCharacter, CurrentReviver);
 }
 
-void AigruliaCharacter::OnHealthChanged(const FOnAttributeChangeData& Data)
+// ----- Стан життя (сервер) -----
+
+void AigruliaCharacter::HandleHealthChanged(float OldValue, float NewValue)
 {
-	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s Health %.0f -> %.0f"),
-		*GetName(), Data.OldValue, Data.NewValue);
-	if (Data.NewValue <= 0.f)
+	// Будь-яка шкода перериває підйом, який веде цей гравець
+	if (NewValue < OldValue)
+	{
+		StopReviving();
+	}
+
+	if (NewValue <= 0.f && LifeState == EigruliaLifeState::Alive)
+	{
+		EnterDowned();
+	}
+}
+
+void AigruliaCharacter::HandleDamageWhileDowned(float Damage)
+{
+	if (LifeState != EigruliaLifeState::Downed)
+	{
+		return;
+	}
+
+	BleedOutRemaining -= Damage * BleedOutSecondsPerDamage;
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s hit while downed, bleed-out %.1f s"), *GetName(), BleedOutRemaining);
+	if (BleedOutRemaining <= 0.f)
 	{
 		Die();
 	}
 }
 
-void AigruliaCharacter::Die()
+void AigruliaCharacter::EnterDowned()
 {
-	if (bDead)
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s DOWNED for %.0f s"), *GetName(), BleedOutDuration);
+
+	StopReviving();
+	LifeState = EigruliaLifeState::Downed;
+	BleedOutRemaining = BleedOutDuration;
+	ReviveProgress = 0.f;
+	CurrentReviver = nullptr;
+
+	if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
+	{
+		ASC->CancelAllAbilities();
+		ASC->AddLooseGameplayTag(igruliaTags::StateDowned(), 1, EGameplayTagReplicationState::TagOnly);
+	}
+
+	OnRep_LifeState(); // на сервері OnRep не викликається сам
+	NotifyLifeStateChanged();
+}
+
+void AigruliaCharacter::ReviveFromDowned()
+{
+	if (LifeState != EigruliaLifeState::Downed)
 	{
 		return;
 	}
 
-	bDead = true;
-	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s DIED, respawn in %.1f s"), *GetName(), RespawnDelay);
-	OnRep_Dead(); // на сервері OnRep не викликається сам
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s REVIVED by %s"), *GetName(), *GetNameSafe(CurrentReviver));
 
-	if (AbilitySystemComponent)
+	if (CurrentReviver)
 	{
-		AbilitySystemComponent->AddLooseGameplayTag(FGameplayTag::RequestGameplayTag(FName("State.Dead")));
+		CurrentReviver->ReviveTarget = nullptr;
 	}
+	CurrentReviver = nullptr;
+	ReviveProgress = 0.f;
+	LifeState = EigruliaLifeState::Alive;
+
+	if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
+	{
+		ASC->RemoveLooseGameplayTag(igruliaTags::StateDowned(), 1, EGameplayTagReplicationState::TagOnly);
+		if (const UigruliaAttributeSet* Attributes = GetAttributeSet())
+		{
+			ASC->SetNumericAttributeBase(UigruliaAttributeSet::GetHealthAttribute(),
+				Attributes->GetMaxHealth() * ReviveHealthFraction);
+		}
+	}
+
+	OnRep_LifeState();
+	NotifyLifeStateChanged();
+}
+
+void AigruliaCharacter::Die()
+{
+	if (LifeState == EigruliaLifeState::Dead)
+	{
+		return;
+	}
+
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s DIED (waiting for revive)"), *GetName());
+
+	StopReviving();
+	if (CurrentReviver)
+	{
+		CurrentReviver->ReviveTarget = nullptr;
+	}
+	CurrentReviver = nullptr;
+	ReviveProgress = 0.f;
+	BleedOutRemaining = 0.f;
+	LifeState = EigruliaLifeState::Dead;
+	DeadOwnerState = GetPlayerState();
+
+	if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
+	{
+		ASC->CancelAllAbilities();
+		ASC->RemoveLooseGameplayTag(igruliaTags::StateDowned(), 1, EGameplayTagReplicationState::TagOnly);
+		ASC->AddLooseGameplayTag(igruliaTags::StateDead(), 1, EGameplayTagReplicationState::TagOnly);
+	}
+
+	OnRep_LifeState();
 
 	if (AController* DeadController = GetController())
 	{
+		// Тіло лишається у світі, гравець дивиться очима живого напарника
 		DeadController->UnPossess();
 		if (APlayerController* PlayerController = Cast<APlayerController>(DeadController))
 		{
-			// Камера лишається на тілі, поки йде відродження
-			PlayerController->SetViewTarget(this);
-		}
-
-		// Через RespawnDelay GameMode створює нового персонажа на PlayerStart (з повним HP)
-		TWeakObjectPtr<AController> WeakController(DeadController);
-		FTimerHandle RespawnHandle;
-		GetWorldTimerManager().SetTimer(RespawnHandle, FTimerDelegate::CreateLambda([WeakController]()
-		{
-			if (AController* Controller = WeakController.Get())
+			AActor* ViewTarget = this;
+			if (const AGameStateBase* GameState = GetWorld()->GetGameState())
 			{
-				if (UWorld* World = Controller->GetWorld())
+				for (APlayerState* OtherState : GameState->PlayerArray)
 				{
-					if (AGameModeBase* GameMode = World->GetAuthGameMode())
+					const AigruliaCharacter* Other = OtherState ? OtherState->GetPawn<AigruliaCharacter>() : nullptr;
+					if (Other && Other != this && Other->IsAlive())
 					{
-						if (!Controller->GetPawn())
-						{
-							GameMode->RestartPlayer(Controller);
-						}
+						ViewTarget = const_cast<AigruliaCharacter*>(Other);
+						break;
 					}
 				}
 			}
-		}), RespawnDelay, false);
+			PlayerController->SetViewTargetWithBlend(ViewTarget, 0.5f);
+		}
 	}
 
-	// Старе тіло зникає трохи пізніше за відродження
-	SetLifeSpan(RespawnDelay + 5.f);
+	NotifyLifeStateChanged();
 }
 
-void AigruliaCharacter::OnRep_Dead()
+void AigruliaCharacter::NotifyLifeStateChanged()
 {
-	if (bDead)
+	if (AigruliaGameMode* GameMode = GetWorld()->GetAuthGameMode<AigruliaGameMode>())
 	{
-		UE_LOG(Logigrulia, Log, TEXT("[TEST][%s] %s ragdoll (OnRep_Dead)"),
-			HasAuthority() ? TEXT("SERVER") : TEXT("CLIENT"), *GetName());
-		GetCharacterMovement()->DisableMovement();
+		GameMode->CheckTeamWipe();
+	}
+}
+
+void AigruliaCharacter::OnRep_LifeState()
+{
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][%s] %s life state %d"),
+		HasAuthority() ? TEXT("SERVER") : TEXT("CLIENT"), *GetName(), static_cast<int32>(LifeState));
+	ApplyLifeStateVisuals();
+}
+
+void AigruliaCharacter::ApplyLifeStateVisuals()
+{
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+
+	switch (LifeState)
+	{
+	case EigruliaLifeState::Alive:
+		Movement->MaxWalkSpeed = DefaultWalkSpeed;
+		JumpMaxCount = DefaultJumpMaxCount;
+		break;
+
+	case EigruliaLifeState::Downed:
+		// Однаково на сервері й клієнті, інакше рух буде смикатися
+		Movement->MaxWalkSpeed = DownedWalkSpeed;
+		JumpMaxCount = 0;
+		StopJumping();
+		break;
+
+	case EigruliaLifeState::Dead:
+		Movement->DisableMovement();
 		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		GetMesh()->SetCollisionProfileName(TEXT("Ragdoll"));
 		GetMesh()->SetSimulatePhysics(true);
+		break;
+	}
+}
+
+// ----- Підйом напарника -----
+
+void AigruliaCharacter::ReviveHoldStart()
+{
+	Server_SetReviveHeld(true);
+}
+
+void AigruliaCharacter::ReviveHoldEnd()
+{
+	Server_SetReviveHeld(false);
+}
+
+void AigruliaCharacter::Server_SetReviveHeld_Implementation(bool bHeld)
+{
+	StopReviving();
+
+	if (!bHeld || !IsAlive())
+	{
+		return;
+	}
+
+	if (AigruliaCharacter* Target = FindDownedAllyInRange())
+	{
+		if (!Target->CurrentReviver)
+		{
+			ReviveTarget = Target;
+			Target->CurrentReviver = this;
+			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s starts reviving %s"), *GetName(), *Target->GetName());
+		}
+	}
+}
+
+AigruliaCharacter* AigruliaCharacter::FindDownedAllyInRange() const
+{
+	const AGameStateBase* GameState = GetWorld()->GetGameState();
+	if (!GameState)
+	{
+		return nullptr;
+	}
+
+	AigruliaCharacter* Best = nullptr;
+	float BestDistSq = FMath::Square(ReviveRadius);
+	for (APlayerState* OtherState : GameState->PlayerArray)
+	{
+		AigruliaCharacter* Other = OtherState ? OtherState->GetPawn<AigruliaCharacter>() : nullptr;
+		if (!Other || Other == this || !Other->IsDowned())
+		{
+			continue;
+		}
+		const float DistSq = FVector::DistSquared(GetActorLocation(), Other->GetActorLocation());
+		if (DistSq <= BestDistSq)
+		{
+			BestDistSq = DistSq;
+			Best = Other;
+		}
+	}
+	return Best;
+}
+
+void AigruliaCharacter::StopReviving()
+{
+	if (ReviveTarget)
+	{
+		if (ReviveTarget->CurrentReviver == this)
+		{
+			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s stops reviving %s"), *GetName(), *ReviveTarget->GetName());
+			ReviveTarget->CurrentReviver = nullptr;
+			ReviveTarget->ReviveProgress = 0.f;
+		}
+		ReviveTarget = nullptr;
+	}
+}
+
+void AigruliaCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	if (!HasAuthority() || LifeState != EigruliaLifeState::Downed)
+	{
+		return;
+	}
+
+	// Підйом іде, поки напарник живий, поруч і тримає кнопку. Таймер кровотечі в цей час на паузі
+	const bool bReviverValid = CurrentReviver
+		&& CurrentReviver->IsAlive()
+		&& CurrentReviver->ReviveTarget == this
+		&& FVector::Dist(CurrentReviver->GetActorLocation(), GetActorLocation()) <= ReviveRadius * 1.25f;
+
+	if (CurrentReviver && !bReviverValid)
+	{
+		CurrentReviver->StopReviving();
+		CurrentReviver = nullptr;
+		ReviveProgress = 0.f;
+	}
+
+	if (bReviverValid)
+	{
+		ReviveProgress += DeltaSeconds;
+		if (ReviveProgress >= ReviveDuration)
+		{
+			ReviveFromDowned();
+		}
+		return;
+	}
+
+	BleedOutRemaining -= DeltaSeconds;
+	if (BleedOutRemaining <= 0.f)
+	{
+		Die();
 	}
 }
 
@@ -254,9 +476,29 @@ void AigruliaCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
 		// Looking
 		EnhancedInputComponent->BindAction(LookAction, ETriggerEvent::Triggered, this, &AigruliaCharacter::Look);
 
-		// Attack: ліва кнопка миші (запасна клавіша F). Пізніше перенесемо в Enhanced Input
-		PlayerInputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AigruliaCharacter::Attack);
-		PlayerInputComponent->BindKey(EKeys::F, IE_Pressed, this, &AigruliaCharacter::Attack);
+		// Атака: дія з Blueprint (IA_Attack) або запасні клавіші ЛКМ і F
+		if (AttackAction)
+		{
+			EnhancedInputComponent->BindAction(AttackAction, ETriggerEvent::Started, this, &AigruliaCharacter::Attack);
+		}
+		else
+		{
+			PlayerInputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AigruliaCharacter::Attack);
+			PlayerInputComponent->BindKey(EKeys::F, IE_Pressed, this, &AigruliaCharacter::Attack);
+		}
+
+		// Підйом напарника: утримувати (IA_Revive) або запасна клавіша E
+		if (ReviveAction)
+		{
+			EnhancedInputComponent->BindAction(ReviveAction, ETriggerEvent::Started, this, &AigruliaCharacter::ReviveHoldStart);
+			EnhancedInputComponent->BindAction(ReviveAction, ETriggerEvent::Completed, this, &AigruliaCharacter::ReviveHoldEnd);
+			EnhancedInputComponent->BindAction(ReviveAction, ETriggerEvent::Canceled, this, &AigruliaCharacter::ReviveHoldEnd);
+		}
+		else
+		{
+			PlayerInputComponent->BindKey(EKeys::E, IE_Pressed, this, &AigruliaCharacter::ReviveHoldStart);
+			PlayerInputComponent->BindKey(EKeys::E, IE_Released, this, &AigruliaCharacter::ReviveHoldEnd);
+		}
 	}
 	else
 	{

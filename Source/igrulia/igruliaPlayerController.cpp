@@ -7,6 +7,7 @@
 #include "InputMappingContext.h"
 #include "Blueprint/UserWidget.h"
 #include "igrulia.h"
+#include "igruliaGameMode.h"
 #include "Widgets/Input/SVirtualJoystick.h"
 
 void AigruliaPlayerController::BeginPlay()
@@ -64,4 +65,17 @@ bool AigruliaPlayerController::ShouldUseTouchControls() const
 {
 	// are we on a mobile platform? Should we force touch?
 	return SVirtualJoystick::ShouldDisplayTouchInterface() || bForceTouchControls;
+}
+
+void AigruliaPlayerController::ReviveAll()
+{
+	Server_ReviveAll();
+}
+
+void AigruliaPlayerController::Server_ReviveAll_Implementation()
+{
+	if (AigruliaGameMode* GameMode = GetWorld()->GetAuthGameMode<AigruliaGameMode>())
+	{
+		GameMode->DebugReviveAll();
+	}
 }

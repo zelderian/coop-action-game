@@ -8,6 +8,7 @@
 #include "TimerManager.h"
 #include "Engine/World.h"
 #include "DrawDebugHelpers.h"
+#include "igruliaTags.h"
 
 AigruliaDummy::AigruliaDummy()
 {
@@ -86,7 +87,7 @@ void AigruliaDummy::OnHealthChanged(const FOnAttributeChangeData& Data)
 		bDead = true;
 		OnRep_Dead(); // на сервері OnRep не викликається сам
 
-		AbilitySystemComponent->AddLooseGameplayTag(FGameplayTag::RequestGameplayTag(FName("State.Dead")));
+		AbilitySystemComponent->AddLooseGameplayTag(igruliaTags::StateDead());
 		GetWorldTimerManager().SetTimer(RespawnTimer, this, &AigruliaDummy::Respawn, RespawnDelay, false);
 	}
 }
@@ -95,7 +96,7 @@ void AigruliaDummy::Respawn()
 {
 	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s RESPAWNED"), *GetName());
 	bDead = false;
-	AbilitySystemComponent->RemoveLooseGameplayTag(FGameplayTag::RequestGameplayTag(FName("State.Dead")));
+	AbilitySystemComponent->RemoveLooseGameplayTag(igruliaTags::StateDead());
 	AbilitySystemComponent->SetNumericAttributeBase(
 		UigruliaAttributeSet::GetHealthAttribute(), AttributeSet->GetMaxHealth());
 	OnRep_Dead();
