@@ -8,3 +8,4 @@ DerivedDataCache/
 *.suo
 .idea/
 Packaged/
+Build/Windows/FileOpenOrder/
