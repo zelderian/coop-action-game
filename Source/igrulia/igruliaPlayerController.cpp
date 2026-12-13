@@ -79,3 +79,16 @@ void AigruliaPlayerController::Server_ReviveAll_Implementation()
 		GameMode->DebugReviveAll();
 	}
 }
+
+void AigruliaPlayerController::SpawnEnemy(int32 Count)
+{
+	Server_SpawnEnemy(Count);
+}
+
+void AigruliaPlayerController::Server_SpawnEnemy_Implementation(int32 Count)
+{
+	if (AigruliaGameMode* GameMode = GetWorld()->GetAuthGameMode<AigruliaGameMode>())
+	{
+		GameMode->DebugSpawnEnemies(GetPawn(), Count);
+	}
+}

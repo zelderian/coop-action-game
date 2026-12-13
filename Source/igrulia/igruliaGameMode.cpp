@@ -6,6 +6,7 @@
 #include "igruliaPlayerState.h"
 #include "igruliaGameState.h"
 #include "igruliaCharacter.h"
+#include "igruliaEnemy.h"
 #include "igruliaTags.h"
 #include "AbilitySystemComponent.h"
 #include "EngineUtils.h"
@@ -16,6 +17,7 @@ AigruliaGameMode::AigruliaGameMode()
 	HUDClass = AigruliaHUD::StaticClass();
 	PlayerStateClass = AigruliaPlayerState::StaticClass();
 	GameStateClass = AigruliaGameState::StaticClass();
+	DebugEnemyClass = AigruliaEnemy::StaticClass();
 }
 
 void AigruliaGameMode::CheckTeamWipe()
@@ -97,4 +99,28 @@ void AigruliaGameMode::DebugReviveAll()
 		}
 	}
 	CheckTeamWipe();
+}
+
+void AigruliaGameMode::DebugSpawnEnemies(APawn* NearPawn, int32 Count)
+{
+	if (!NearPawn || !DebugEnemyClass)
+	{
+		return;
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+	const FVector Forward = FRotator(0.f, NearPawn->GetActorRotation().Yaw, 0.f).Vector();
+	const FVector Right = FVector::CrossProduct(FVector::UpVector, Forward);
+
+	for (int32 i = 0; i < FMath::Clamp(Count, 1, 20); ++i)
+	{
+		// Півколом за 8 м перед гравцем
+		const float Offset = (i - (Count - 1) * 0.5f) * 200.f;
+		const FVector Location = NearPawn->GetActorLocation() + Forward * 800.f + Right * Offset + FVector(0.f, 0.f, 50.f);
+		const FRotator Rotation = (-Forward).Rotation();
+		AigruliaEnemy* Enemy = GetWorld()->SpawnActor<AigruliaEnemy>(DebugEnemyClass, Location, Rotation, Params);
+		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] spawned %s"), *GetNameSafe(Enemy));
+	}
 }

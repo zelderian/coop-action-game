@@ -58,4 +58,11 @@ public:
 	UFUNCTION(Server, Reliable)
 	void Server_ReviveAll();
 
+	/** ТИМЧАСОВО: заспавнити ворогів-мечників перед собою (SpawnEnemy 3) */
+	UFUNCTION(Exec)
+	void SpawnEnemy(int32 Count = 1);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SpawnEnemy(int32 Count);
+
 };

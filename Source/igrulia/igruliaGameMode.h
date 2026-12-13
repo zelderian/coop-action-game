@@ -31,10 +31,17 @@ public:
 	/** Налагодження: підняти всіх у нокауті й повернути всіх мертвих */
 	void DebugReviveAll();
 
+	/** Налагодження: заспавнити ворогів перед гравцем */
+	void DebugSpawnEnemies(APawn* NearPawn, int32 Count);
+
 	/** Множник шкоди між гравцями однієї команди (0 = шкоди немає) */
 	float GetFriendlyFireScale() const { return bFriendlyFire ? FriendlyFireDamageScale : 0.f; }
 
 protected:
+
+	/** Кого спавнить команда SpawnEnemy */
+	UPROPERTY(EditDefaultsOnly, Category="Enemies")
+	TSubclassOf<class AigruliaEnemy> DebugEnemyClass;
 
 	/** Шкода по своїх (гравцях і, пізніше, призваних). Змінюється в BP_ThirdPersonGameMode */
 	UPROPERTY(EditDefaultsOnly, Category="Rules")
