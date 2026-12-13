@@ -2,6 +2,7 @@
 #include "igrulia.h"
 #include "igruliaGE_Damage.h"
 #include "igruliaTags.h"
+#include "igruliaGameMode.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "Abilities/Tasks/AbilityTask_WaitDelay.h"
@@ -103,18 +104,24 @@ void UigruliaGA_BasicAttack::DoHitCheck()
 			continue;
 		}
 
-		// Friendly fire вимкнено: своїх (гравців, призваних) не б'ємо
+		// Шкода по своїх: правило й множник задає GameMode (є тільки на сервері)
+		float FinalDamage = Damage;
 		if (igruliaTags::AreAllies(SourceASC, TargetASC))
 		{
-			continue;
+			const AigruliaGameMode* GameMode = World->GetAuthGameMode<AigruliaGameMode>();
+			FinalDamage *= GameMode ? GameMode->GetFriendlyFireScale() : 0.f;
+			if (FinalDamage <= 0.f)
+			{
+				continue;
+			}
 		}
 
 		FGameplayEffectSpecHandle Spec = MakeOutgoingGameplayEffectSpec(UigruliaGE_Damage::StaticClass(), 1.f);
 		if (Spec.IsValid())
 		{
 			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s hits %s for %.0f"),
-				*GetNameSafe(Avatar), *GetNameSafe(Target), Damage);
-			Spec.Data->SetSetByCallerMagnitude(igruliaTags::DataDamage(), -Damage);
+				*GetNameSafe(Avatar), *GetNameSafe(Target), FinalDamage);
+			Spec.Data->SetSetByCallerMagnitude(igruliaTags::DataDamage(), -FinalDamage);
 			SourceASC->ApplyGameplayEffectSpecToTarget(*Spec.Data.Get(), TargetASC);
 		}
 	}

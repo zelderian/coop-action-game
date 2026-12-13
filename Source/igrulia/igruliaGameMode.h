@@ -30,4 +30,17 @@ public:
 
 	/** Налагодження: підняти всіх у нокауті й повернути всіх мертвих */
 	void DebugReviveAll();
+
+	/** Множник шкоди між гравцями однієї команди (0 = шкоди немає) */
+	float GetFriendlyFireScale() const { return bFriendlyFire ? FriendlyFireDamageScale : 0.f; }
+
+protected:
+
+	/** Шкода по своїх (гравцях і, пізніше, призваних). Змінюється в BP_ThirdPersonGameMode */
+	UPROPERTY(EditDefaultsOnly, Category="Rules")
+	bool bFriendlyFire = true;
+
+	/** Яка частка шкоди проходить по своїх */
+	UPROPERTY(EditDefaultsOnly, Category="Rules", meta=(EditCondition="bFriendlyFire", ClampMin="0.0", ClampMax="1.0"))
+	float FriendlyFireDamageScale = 0.5f;
 };
