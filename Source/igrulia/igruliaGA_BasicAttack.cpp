@@ -1,18 +1,19 @@
 #include "igruliaGA_BasicAttack.h"
 #include "igrulia.h"
-#include "igruliaGE_Damage.h"
+#include "igruliaCharacter.h"
+#include "igruliaDamage.h"
 #include "igruliaTags.h"
-#include "igruliaGameMode.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "Abilities/Tasks/AbilityTask_WaitDelay.h"
-#include "GameFramework/Pawn.h"
-#include "GameFramework/Controller.h"
+#include "Animation/AnimSequence.h"
+#include "Engine/OverlapResult.h"
 #include "Engine/World.h"
-#include "DrawDebugHelpers.h"
 
 UigruliaGA_BasicAttack::UigruliaGA_BasicAttack()
 {
+	InstancingPolicy = EGameplayAbilityInstancingPolicy::InstancedPerActor;
+
 	// За цим тегом персонаж запускає атаку
 	SetAssetTags(FGameplayTagContainer(igruliaTags::AttackBasic()));
 
@@ -27,18 +28,33 @@ void UigruliaGA_BasicAttack::ActivateAbility(
 	const FGameplayAbilityActivationInfo ActivationInfo,
 	const FGameplayEventData* TriggerEventData)
 {
-	if (!CommitAbility(Handle, ActorInfo, ActivationInfo))
+	AigruliaCharacter* Hero = Cast<AigruliaCharacter>(GetAvatarActorFromActorInfo());
+	if (!Hero || !Hero->CanAct() || !CommitAbility(Handle, ActorInfo, ActivationInfo))
 	{
 		EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
 		return;
 	}
 
-	DoHitCheck();
+	Move = Hero->NextAttackMove();
+
+	// Удар іде туди, куди дивиться камера
+	Hero->SetActorRotation(FRotator(0.f, Hero->GetBaseAimRotation().Yaw, 0.f));
+	if (Move.Sequence)
+	{
+		// Анімація підганяється під час удару
+		const float Rate = FMath::Max(Move.AnimHit - Move.AnimStart, 0.05f) / FMath::Max(Move.HitTime, 0.05f);
+		GetAbilitySystemComponentFromActorInfo()->PlaySlotAnimationAsDynamicMontage(this, ActivationInfo, Move.Sequence,
+			TEXT("DefaultSlot"), 0.06f, 0.15f, Rate, Move.AnimStart);
+	}
+
+	UAbilityTask_WaitDelay* HitTask = UAbilityTask_WaitDelay::WaitDelay(this, Move.HitTime);
+	HitTask->OnFinish.AddDynamic(this, &UigruliaGA_BasicAttack::OnHitMoment);
+	HitTask->ReadyForActivation();
 
 	// Поки триває удар, повторно бити не можна
-	UAbilityTask_WaitDelay* Task = UAbilityTask_WaitDelay::WaitDelay(this, Duration);
-	Task->OnFinish.AddDynamic(this, &UigruliaGA_BasicAttack::OnAttackFinished);
-	Task->ReadyForActivation();
+	UAbilityTask_WaitDelay* EndTask = UAbilityTask_WaitDelay::WaitDelay(this, Move.Duration);
+	EndTask->OnFinish.AddDynamic(this, &UigruliaGA_BasicAttack::OnAttackFinished);
+	EndTask->ReadyForActivation();
 }
 
 void UigruliaGA_BasicAttack::OnAttackFinished()
@@ -46,83 +62,60 @@ void UigruliaGA_BasicAttack::OnAttackFinished()
 	EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, false);
 }
 
-void UigruliaGA_BasicAttack::DoHitCheck()
+void UigruliaGA_BasicAttack::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
+	const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled)
 {
-	AActor* Avatar = GetAvatarActorFromActorInfo();
-	if (!Avatar)
+	UAbilitySystemComponent* ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr;
+	if (ASC && ASC->GetAnimatingAbility() == this)
+	{
+		ASC->CurrentMontageStop(0.15f);
+	}
+	Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
+}
+
+void UigruliaGA_BasicAttack::OnHitMoment()
+{
+	AigruliaCharacter* Hero = Cast<AigruliaCharacter>(GetAvatarActorFromActorInfo());
+	if (!Hero || !Hero->HasAuthority() || !Hero->CanAct())
 	{
 		return;
 	}
 
-	UWorld* World = Avatar->GetWorld();
-	const bool bServer = Avatar->HasAuthority();
-
-	// Напрямок удару: куди дивиться камера (тільки поворот по горизонталі)
-	FVector Direction = Avatar->GetActorForwardVector();
-	if (const APawn* Pawn = Cast<APawn>(Avatar))
-	{
-		if (const AController* Controller = Pawn->GetController())
-		{
-			Direction = FRotator(0.f, Controller->GetControlRotation().Yaw, 0.f).Vector();
-		}
-	}
-
-	const FVector Start = Avatar->GetActorLocation() + Direction * 50.f;
-	const FVector End = Avatar->GetActorLocation() + Direction * Range;
-
-#if ENABLE_DRAW_DEBUG
-	// Жовта сфера = клієнт (миттєво), червона = сервер (після затримки мережі)
-	DrawDebugSphere(World, End, Radius, 12, bServer ? FColor::Red : FColor::Yellow, false, 0.4f);
-#endif
-
-	// ----- Далі тільки сервер -----
-	if (!bServer)
-	{
-		return;
-	}
-
-	TArray<FHitResult> Hits;
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(BasicAttack), false, Avatar);
-	World->SweepMultiByChannel(Hits, Start, End, FQuat::Identity, ECC_Pawn,
-		FCollisionShape::MakeSphere(Radius), Params);
+	UWorld* World = Hero->GetWorld();
+	const FVector Center = Hero->GetActorLocation();
+	const FVector Direction = FRotator(0.f, Hero->GetBaseAimRotation().Yaw, 0.f).Vector();
+	TArray<FOverlapResult> Found;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(BasicAttack), false, Hero);
+	World->OverlapMultiByChannel(Found, Center, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeSphere(Move.Reach), Params);
 
 	UAbilitySystemComponent* SourceASC = GetAbilitySystemComponentFromActorInfo();
-
+	const float MinDot = FMath::Cos(FMath::DegreesToRadians(Move.HalfAngle));
 	TSet<AActor*> Processed;
-	for (const FHitResult& Hit : Hits)
+	int32 Hits = 0;
+	for (const FOverlapResult& Result : Found)
 	{
-		AActor* Target = Hit.GetActor();
-		if (!Target || Target == Avatar || Processed.Contains(Target))
+		AActor* Target = Result.GetActor();
+		UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target);
+		if (!TargetASC || Processed.Contains(Target))
 		{
 			continue;
 		}
 		Processed.Add(Target);
 
-		UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target);
-		if (!SourceASC || !TargetASC || TargetASC->HasMatchingGameplayTag(igruliaTags::StateDead()))
+		const FVector ToTarget = Target->GetActorLocation() - Center;
+		const bool bClose = ToTarget.Size2D() < 80.f; // упритул кут не важливий
+		if (FMath::Abs(ToTarget.Z) > 170.f || (!bClose && FVector::DotProduct(Direction, ToTarget.GetSafeNormal2D()) < MinDot)
+			|| World->LineTraceTestByObjectType(Center, Target->GetActorLocation(), FCollisionObjectQueryParams(ECC_WorldStatic)))
 		{
 			continue;
 		}
 
-		// Шкода по своїх: правило й множник задає GameMode (є тільки на сервері)
-		float FinalDamage = Damage;
-		if (igruliaTags::AreAllies(SourceASC, TargetASC))
+		const bool bAlly = igruliaTags::AreAllies(SourceASC, TargetASC);
+		if (igruliaDamage::Hit(SourceASC, TargetASC, Move.Damage, igruliaTags::DamagePhysical()))
 		{
-			const AigruliaGameMode* GameMode = World->GetAuthGameMode<AigruliaGameMode>();
-			FinalDamage *= GameMode ? GameMode->GetFriendlyFireScale() : 0.f;
-			if (FinalDamage <= 0.f)
-			{
-				continue;
-			}
-		}
-
-		FGameplayEffectSpecHandle Spec = MakeOutgoingGameplayEffectSpec(UigruliaGE_Damage::StaticClass(), 1.f);
-		if (Spec.IsValid())
-		{
-			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s hits %s for %.0f"),
-				*GetNameSafe(Avatar), *GetNameSafe(Target), FinalDamage);
-			Spec.Data->SetSetByCallerMagnitude(igruliaTags::DataDamage(), -FinalDamage);
-			SourceASC->ApplyGameplayEffectSpecToTarget(*Spec.Data.Get(), TargetASC);
+			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s hits %s, move %.0f"), *Hero->GetName(), *Target->GetName(), Move.Damage);
+			Hits += !bAlly;
 		}
 	}
+	Hero->HandleAttackHits(Hits);
 }

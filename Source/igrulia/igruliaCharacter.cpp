@@ -16,16 +16,27 @@
 #include "igruliaPlayerState.h"
 #include "igruliaGameMode.h"
 #include "igruliaTags.h"
-#include "igruliaGE_Damage.h"
+#include "igruliaDamage.h"
+#include "igruliaMovementComponent.h"
+#include "igruliaBalance.h"
+#include "igruliaKael.h"
+#include "igruliaNaomi.h"
+#include "igruliaStatus.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimInstance.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
 
-AigruliaCharacter::AigruliaCharacter()
+AigruliaCharacter::AigruliaCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UigruliaMovementComponent>(ACharacter::CharacterMovementComponentName))
 {
 	// Set size for collision capsule
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore); // напарник не смикає камеру
+	GetMesh()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 		
 	// Don't rotate when the controller rotates. Let that just affect the camera.
 	bUseControllerRotationPitch = false;
@@ -51,13 +62,19 @@ AigruliaCharacter::AigruliaCharacter()
 	CameraBoom->SetupAttachment(RootComponent);
 	CameraBoom->TargetArmLength = 400.0f;
 	CameraBoom->bUsePawnControlRotation = true;
+	// Камера над правим плечем: герой не закриває приціл
+	CameraBoom->SocketOffset = FVector(0.f, 65.f, 75.f);
 
 	// Create a follow camera
 	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
-	// Tick потрібен лише серверу для нокауту (таймер і підйом)
+	Kael = CreateDefaultSubobject<UigruliaKaelComponent>(TEXT("Kael"));
+	Naomi = CreateDefaultSubobject<UigruliaNaomiComponent>(TEXT("Naomi"));
+	Status = CreateDefaultSubobject<UigruliaStatusComponent>(TEXT("Status"));
+
+	// Tick: кнопки героя в гравця, витривалість і нокаут на сервері
 	PrimaryActorTick.bCanEverTick = true;
 
 	// Note: The skeletal mesh and anim blueprint references on the Mesh component (inherited from Character) 
@@ -83,12 +100,43 @@ const UigruliaAttributeSet* AigruliaCharacter::GetAttributeSet() const
 	return nullptr;
 }
 
+bool AigruliaCharacter::CanJumpInternal_Implementation() const
+{
+	const UigruliaMovementComponent* Move = Cast<UigruliaMovementComponent>(GetCharacterMovement());
+	return Super::CanJumpInternal_Implementation() || (Move && Move->CanWallJump());
+}
+
+bool AigruliaCharacter::IsVulnerableMoment() const
+{
+	if (IsReviving() || !GetCharacterMovement()->IsMovingOnGround())
+	{
+		return true;
+	}
+	if (const UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
+	{
+		for (const FGameplayAbilitySpec& Spec : ASC->GetActivatableAbilities())
+		{
+			if (Spec.IsActive())
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 void AigruliaCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
 	DefaultWalkSpeed = GetCharacterMovement()->MaxWalkSpeed;
 	DefaultJumpMaxCount = JumpMaxCount;
+
+	// Анімації ударів не тягнуть тіло вперед: рухом керує гравець
+	if (UAnimInstance* Anim = GetMesh()->GetAnimInstance())
+	{
+		Anim->SetRootMotionMode(ERootMotionMode::IgnoreRootMotion);
+	}
 }
 
 void AigruliaCharacter::InitAbilityActorInfo()
@@ -100,6 +148,7 @@ void AigruliaCharacter::InitAbilityActorInfo()
 		{
 			ASC->InitAbilityActorInfo(PS, this);
 		}
+		ApplyHero();
 	}
 }
 
@@ -125,8 +174,13 @@ void AigruliaCharacter::OnRep_PlayerState()
 
 void AigruliaCharacter::Attack()
 {
-	if (!IsAlive())
+	if (!CanAct() || Kael->IsBlocking() || (GetHero() == EigruliaHero::Naomi && Naomi->Release()))
 	{
+		return; // заряджене заклинання вилетіло замість удару
+	}
+	if (IsAttackActive())
+	{
+		AttackBufferedUntil = GetWorld()->GetTimeSeconds() + 0.35;
 		return;
 	}
 
@@ -151,19 +205,14 @@ void AigruliaCharacter::Server_TestDamage_Implementation()
 	}
 
 	// Шкода йде тим самим шляхом, що й від ударів: ефект GE_Damage
-	FGameplayEffectContextHandle Context = ASC->MakeEffectContext();
-	FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(UigruliaGE_Damage::StaticClass(), 1.f, Context);
-	if (Spec.IsValid())
-	{
-		Spec.Data->SetSetByCallerMagnitude(igruliaTags::DataDamage(), -25.f);
-		ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
-	}
+	igruliaDamage::Apply(ASC, ASC, 25.f, igruliaTags::DamagePhysical());
 }
 
 void AigruliaCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AigruliaCharacter, LifeState);
+	DOREPLIFETIME(AigruliaCharacter, bStunned);
 	DOREPLIFETIME(AigruliaCharacter, BleedOutRemaining);
 	DOREPLIFETIME(AigruliaCharacter, ReviveProgress);
 	DOREPLIFETIME(AigruliaCharacter, CurrentReviver);
@@ -205,6 +254,9 @@ void AigruliaCharacter::EnterDowned()
 	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s DOWNED for %.0f s"), *GetName(), BleedOutDuration);
 
 	StopReviving();
+	Status->Clear();
+	Kael->ResetScythe();
+	bStunned = false;
 	LifeState = EigruliaLifeState::Downed;
 	BleedOutRemaining = BleedOutDuration;
 	ReviveProgress = 0.f;
@@ -282,25 +334,8 @@ void AigruliaCharacter::Die()
 
 	if (AController* DeadController = GetController())
 	{
-		// Тіло лишається у світі, гравець дивиться очима живого напарника
+		// Тіло лишається у світі. Камеру на живого напарника переводить PlayerController (UpdateSpectateTarget)
 		DeadController->UnPossess();
-		if (APlayerController* PlayerController = Cast<APlayerController>(DeadController))
-		{
-			AActor* ViewTarget = this;
-			if (const AGameStateBase* GameState = GetWorld()->GetGameState())
-			{
-				for (APlayerState* OtherState : GameState->PlayerArray)
-				{
-					const AigruliaCharacter* Other = OtherState ? OtherState->GetPawn<AigruliaCharacter>() : nullptr;
-					if (Other && Other != this && Other->IsAlive())
-					{
-						ViewTarget = const_cast<AigruliaCharacter*>(Other);
-						break;
-					}
-				}
-			}
-			PlayerController->SetViewTargetWithBlend(ViewTarget, 0.5f);
-		}
 	}
 
 	NotifyLifeStateChanged();
@@ -343,6 +378,7 @@ void AigruliaCharacter::ApplyLifeStateVisuals()
 		Movement->DisableMovement();
 		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		GetMesh()->SetCollisionProfileName(TEXT("Ragdoll"));
+		GetMesh()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore); // профіль скидає це налаштування
 		GetMesh()->SetSimulatePhysics(true);
 		break;
 	}
@@ -425,7 +461,36 @@ void AigruliaCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	if (!HasAuthority() || LifeState != EigruliaLifeState::Downed)
+	if (IsLocallyControlled())
+	{
+		UigruliaMovementComponent* Movement = Cast<UigruliaMovementComponent>(GetCharacterMovement());
+		Movement->bAttacking = IsAttackActive();
+		Movement->bCasting = Naomi->IsEntering();
+		if (IsAlive())
+		{
+			TickInput();
+		}
+	}
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	if (bStunned)
+	{
+		StunLeft -= DeltaSeconds;
+		bStunned = StunLeft > 0.f;
+	}
+	StaminaQuiet += DeltaSeconds;
+	const UigruliaAttributeSet* Attributes = GetAttributeSet();
+	if (Attributes && IsAlive() && !Kael->IsBlocking() && StaminaQuiet > UigruliaBalance::Get().StaminaDelay
+		&& Attributes->GetStamina() < Attributes->GetMaxStamina())
+	{
+		GetAbilitySystemComponent()->SetNumericAttributeBase(UigruliaAttributeSet::GetStaminaAttribute(),
+			Attributes->GetStamina() + UigruliaBalance::Get().StaminaRegen * DeltaSeconds);
+	}
+
+	if (LifeState != EigruliaLifeState::Downed)
 	{
 		return;
 	}
@@ -510,6 +575,10 @@ void AigruliaCharacter::Move(const FInputActionValue& Value)
 {
 	// input is a Vector2D
 	FVector2D MovementVector = Value.Get<FVector2D>();
+	if (Naomi->IsEntering())
+	{
+		return; // WASD зараз вводять руни
+	}
 
 	// route the input
 	DoMove(MovementVector.X, MovementVector.Y);
@@ -564,4 +633,198 @@ void AigruliaCharacter::DoJumpEnd()
 {
 	// signal the character to stop jumping
 	StopJumping();
+}
+
+// ----- Герой -----
+
+EigruliaHero AigruliaCharacter::GetHero() const
+{
+	const AigruliaPlayerState* PS = GetPlayerState<AigruliaPlayerState>();
+	return PS ? PS->GetHero() : EigruliaHero::None;
+}
+
+void AigruliaCharacter::ApplyHero()
+{
+	if (GetHero() == EigruliaHero::None)
+	{
+		return;
+	}
+	Kael->Refresh();
+	Naomi->Refresh();
+
+	// Тимчасово героїв розрізняє колір манекена
+	const FLinearColor Color = GetHero() == EigruliaHero::Naomi ? FLinearColor(0.1f, 0.16f, 0.5f) : FLinearColor(0.35f, 0.03f, 0.04f);
+	for (int32 i = 0; i < GetMesh()->GetNumMaterials(); ++i)
+	{
+		if (UMaterialInstanceDynamic* Material = GetMesh()->CreateDynamicMaterialInstance(i))
+		{
+			Material->SetVectorParameterValue(TEXT("Paint Tint"), Color);
+		}
+	}
+}
+
+void AigruliaCharacter::TickInput()
+{
+	const APlayerController* PC = GetController<APlayerController>();
+	if (!PC)
+	{
+		return;
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::LeftShift))
+	{
+		Cast<UigruliaMovementComponent>(GetCharacterMovement())->RequestDodge();
+	}
+
+	if (GetHero() == EigruliaHero::Kael)
+	{
+		Kael->SetBlocking(PC->IsInputKeyDown(EKeys::RightMouseButton));
+		if (PC->WasInputKeyJustPressed(EKeys::Q))
+		{
+			Kael->ThrowOrRecall();
+		}
+		if (PC->WasInputKeyJustPressed(EKeys::R))
+		{
+			Kael->Overload();
+		}
+	}
+	else if (GetHero() == EigruliaHero::Naomi)
+	{
+		Naomi->SetEntering(PC->IsInputKeyDown(EKeys::LeftControl));
+		const TPair<FKey, TCHAR> Runes[] = {
+			{ EKeys::W, TEXT('U') }, { EKeys::S, TEXT('D') }, { EKeys::A, TEXT('L') }, { EKeys::D, TEXT('R') } };
+		for (const TPair<FKey, TCHAR>& Rune : Runes)
+		{
+			if (PC->WasInputKeyJustPressed(Rune.Key))
+			{
+				Naomi->AddRune(Rune.Value);
+			}
+		}
+		if (PC->WasInputKeyJustPressed(EKeys::RightMouseButton))
+		{
+			Naomi->Cancel();
+		}
+	}
+
+	if (GetWorld()->GetTimeSeconds() < AttackBufferedUntil && !IsAttackActive())
+	{
+		AttackBufferedUntil = -1.0;
+		Attack();
+	}
+}
+
+bool AigruliaCharacter::IsAttackActive() const
+{
+	if (const UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
+	{
+		for (const FGameplayAbilitySpec& Spec : ASC->GetActivatableAbilities())
+		{
+			if (Spec.IsActive())
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+FigruliaAttackMove AigruliaCharacter::NextAttackMove()
+{
+	return GetHero() == EigruliaHero::Naomi ? Naomi->GetStaffMove() : Kael->NextMove();
+}
+
+FVector AigruliaCharacter::GetAimPoint() const
+{
+	FVector Eyes = GetActorLocation();
+	FRotator View = GetBaseAimRotation();
+	if (const APlayerController* PC = GetController<APlayerController>())
+	{
+		PC->GetPlayerViewPoint(Eyes, View);
+	}
+	// Починаємо на відстані героя: те, що між камерою і спиною, не рахується
+	const FVector Start = Eyes + View.Vector() * FVector::Dist(Eyes, GetActorLocation());
+	const FVector End = Eyes + View.Vector() * 6000.f;
+	FHitResult Hit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(HeroAim), false, this);
+	FCollisionObjectQueryParams Objects(ECC_WorldStatic);
+	Objects.AddObjectTypesToQuery(ECC_Pawn);
+	return GetWorld()->LineTraceSingleByObjectType(Hit, Start, End, Objects, Params) ? FVector(Hit.ImpactPoint) : End;
+}
+
+// ----- Бій -----
+
+float AigruliaCharacter::GetStamina() const
+{
+	const UigruliaAttributeSet* Attributes = GetAttributeSet();
+	return Attributes ? Attributes->GetStamina() : 0.f;
+}
+
+float AigruliaCharacter::GetSpeedScale() const
+{
+	if (bStunned)
+	{
+		return 0.1f;
+	}
+	return Status->GetSpeedScale() * (Kael->IsBlocking() ? UigruliaBalance::Get().BlockSpeed : 1.f);
+}
+
+void AigruliaCharacter::HandleAttackHits(int32 Count)
+{
+	if (GetHero() == EigruliaHero::Kael)
+	{
+		Kael->HandleHits(Count);
+	}
+}
+
+void AigruliaCharacter::SpendStamina(float Amount)
+{
+	StaminaQuiet = 0.f;
+	if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
+	{
+		ASC->SetNumericAttributeBase(UigruliaAttributeSet::GetStaminaAttribute(), GetStamina() - Amount);
+	}
+}
+
+void AigruliaCharacter::HandleDodge()
+{
+	SpendStamina(UigruliaBalance::Get().DodgeCost);
+	StopReviving();
+	InvulnerableUntil = GetWorld()->GetTimeSeconds() + UigruliaBalance::Get().DodgeTime;
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s dodges, stamina %.0f"), *GetName(), GetStamina());
+}
+
+void AigruliaCharacter::InterruptAttack()
+{
+	AttackBufferedUntil = -1.0;
+	if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
+	{
+		ASC->CancelAllAbilities();
+	}
+}
+
+void AigruliaCharacter::Stun(float Duration)
+{
+	if (IsAlive())
+	{
+		bStunned = true;
+		StunLeft = FMath::Max(StunLeft, Duration);
+		if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
+		{
+			ASC->CancelAllAbilities();
+		}
+	}
+}
+
+float AigruliaCharacter::GetIncomingDamageScale(const FGameplayTagContainer& Types, const UAbilitySystemComponent* Attacker, float Damage)
+{
+	const float Scale = Status->GetDamageTakenScale();
+	if (Types.HasTag(igruliaTags::DamageStatus()) || !IsAlive())
+	{
+		return Scale;
+	}
+	const AActor* Source = Attacker ? Attacker->GetAvatarActor() : nullptr;
+	if (Source != this && GetWorld()->GetTimeSeconds() < InvulnerableUntil)
+	{
+		return 0.f; // ухилився
+	}
+	return Scale * Kael->TryBlock(Source, Damage * Scale);
 }

@@ -9,3 +9,4 @@ DerivedDataCache/
 .idea/
 Packaged/
 Build/Windows/FileOpenOrder/
+__pycache__/

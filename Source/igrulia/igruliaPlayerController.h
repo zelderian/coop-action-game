@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "igruliaEcho.h"
 #include "igruliaPlayerController.generated.h"
 
 class UInputMappingContext;
@@ -46,6 +47,13 @@ protected:
 	/** Input mapping context setup */
 	virtual void SetupInputComponent() override;
 
+	virtual void Tick(float DeltaSeconds) override;
+
+	/** Мертвий гравець дивиться очима напарника. Перевіряється постійно: напарник теж може померти або відродитися */
+	void UpdateSpectateTarget();
+
+	float SpectateTimer = 0.f;
+
 	/** Returns true if the player should use UMG touch controls */
 	bool ShouldUseTouchControls() const;
 
@@ -58,11 +66,25 @@ public:
 	UFUNCTION(Server, Reliable)
 	void Server_ReviveAll();
 
+	/** Змінити героя: Hero Kael або Hero Naomi */
+	UFUNCTION(Exec)
+	void Hero(const FString& Name);
+
+	UFUNCTION(Server, Reliable)
+	void Server_SetHero(EigruliaHero NewHero);
+
 	/** ТИМЧАСОВО: заспавнити ворогів-мечників перед собою (SpawnEnemy 3) */
 	UFUNCTION(Exec)
 	void SpawnEnemy(int32 Count = 1);
 
 	UFUNCTION(Server, Reliable)
 	void Server_SpawnEnemy(int32 Count);
+
+	/** ТИМЧАСОВО: шкода всім ворогам (HitEnemies 60 розбиває мечників до ядра; HitEnemies 20 Lightning: тип Fire, Frost або Lightning) */
+	UFUNCTION(Exec)
+	void HitEnemies(float Damage = 60.f, const FString& Type = TEXT(""));
+
+	UFUNCTION(Server, Reliable)
+	void Server_HitEnemies(float Damage, const FString& Type);
 
 };

@@ -6,6 +6,8 @@
 #include "GameFramework/Character.h"
 #include "AbilitySystemInterface.h"
 #include "Logging/LogMacros.h"
+#include "igruliaEcho.h"
+#include "igruliaGA_BasicAttack.h"
 #include "igruliaCharacter.generated.h"
 
 class USpringArmComponent;
@@ -14,6 +16,10 @@ class UInputAction;
 class UAbilitySystemComponent;
 class UigruliaAttributeSet;
 class AigruliaPlayerState;
+class UigruliaKaelComponent;
+class UigruliaNaomiComponent;
+class UigruliaStatusComponent;
+struct FGameplayTagContainer;
 struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
@@ -66,7 +72,10 @@ protected:
 public:
 
 	/** Constructor */
-	AigruliaCharacter();
+	AigruliaCharacter(const FObjectInitializer& ObjectInitializer);
+
+	/** Сервер: гравець зараз б'є, піднімає напарника або в повітрі. Зручна мить для лучника */
+	bool IsVulnerableMoment() const;
 
 	/** IAbilitySystemInterface: GAS живе в PlayerState, персонаж лише тіло (аватар) */
 	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
@@ -84,6 +93,43 @@ public:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void Tick(float DeltaSeconds) override;
 
+	// ----- Герой -----
+
+	/** Герой записаний у PlayerState, тіло однакове для всіх */
+	EigruliaHero GetHero() const;
+	UigruliaKaelComponent* GetKael() const { return Kael; }
+	UigruliaNaomiComponent* GetNaomi() const { return Naomi; }
+	const UigruliaStatusComponent* GetStatus() const { return Status; }
+
+	/** Зброя і колір під поточного героя (на всіх машинах) */
+	void ApplyHero();
+
+	// ----- Бій -----
+
+	/** Живий і не оглушений */
+	bool CanAct() const { return IsAlive() && !bStunned; }
+	bool IsStunned() const { return bStunned; }
+	float GetStamina() const;
+
+	/** Стани, блок, оглушення (на всіх машинах) */
+	float GetSpeedScale() const;
+
+	/** Точка під прицілом. Камеру знає тільки сам гравець, тому точку він передає серверу */
+	FVector GetAimPoint() const;
+
+	/** Який удар зараз: комбо Каэля або посох Наомі */
+	FigruliaAttackMove NextAttackMove();
+
+	// Сервер
+	void HandleAttackHits(int32 Count);
+	void HandleDodge();
+
+	/** Сам гравець: перервати удар (сервер дізнається через GAS) */
+	void InterruptAttack();
+	void SpendStamina(float Amount);
+	void Stun(float Duration);
+	float GetIncomingDamageScale(const FGameplayTagContainer& Types, const UAbilitySystemComponent* Attacker, float Damage);
+
 	// ----- Стан життя -----
 
 	UFUNCTION(BlueprintPure, Category="Life")
@@ -99,6 +145,8 @@ public:
 	float GetReviveProgress() const { return ReviveProgress; }
 	float GetReviveDuration() const { return ReviveDuration; }
 	float GetReviveRadius() const { return ReviveRadius; }
+	/** Сервер: чи піднімає зараз напарника */
+	bool IsReviving() const { return ReviveTarget != nullptr; }
 	bool IsBeingRevived() const { return CurrentReviver != nullptr; }
 	APlayerState* GetDeadOwnerState() const { return DeadOwnerState; }
 
@@ -162,6 +210,29 @@ protected:
 	UPROPERTY()
 	TObjectPtr<APlayerState> DeadOwnerState;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Hero")
+	TObjectPtr<UigruliaKaelComponent> Kael;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Hero")
+	TObjectPtr<UigruliaNaomiComponent> Naomi;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Hero")
+	TObjectPtr<UigruliaStatusComponent> Status;
+
+	UPROPERTY(Replicated)
+	bool bStunned = false;
+
+	float StunLeft = 0.f;
+	float StaminaQuiet = 0.f;
+	double InvulnerableUntil = -1.0;
+
+	/** Натиснута під час удару атака спрацює одразу після нього */
+	double AttackBufferedUntil = -1.0;
+
+	/** Кнопки героїв. Читаються напряму: комбінації рун потребують WASD, які зайняті рухом */
+	void TickInput();
+	bool IsAttackActive() const;
+
 	float DefaultWalkSpeed = 500.f;
 	int32 DefaultJumpMaxCount = 2;
 
@@ -197,6 +268,7 @@ protected:
 	void Server_SetReviveHeld(bool bHeld);
 
 	virtual void BeginPlay() override;
+	virtual bool CanJumpInternal_Implementation() const override;
 
 	/** Клієнт: коли прийшов PlayerState, ініціалізуємо GAS з ним */
 	virtual void OnRep_PlayerState() override;

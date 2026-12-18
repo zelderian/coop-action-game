@@ -13,6 +13,11 @@ namespace igruliaTags
 	inline const FGameplayTag& TeamPlayer()   { static const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName("Team.Player"));   return Tag; }
 	inline const FGameplayTag& TeamEnemy()    { static const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName("Team.Enemy"));    return Tag; }
 	inline const FGameplayTag& DataDamage()   { static const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName("Data.Damage"));   return Tag; }
+	inline const FGameplayTag& DamagePhysical()   { static const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName("Damage.Physical"));   return Tag; }
+	inline const FGameplayTag& DamageStatus()     { static const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName("Damage.Status"));     return Tag; }
+	inline const FGameplayTag& ElementFire()      { static const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName("Element.Fire"));      return Tag; }
+	inline const FGameplayTag& ElementFrost()     { static const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName("Element.Frost"));     return Tag; }
+	inline const FGameplayTag& ElementLightning() { static const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName("Element.Lightning")); return Tag; }
 	inline const FGameplayTag& AttackBasic()  { static const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName("Ability.Attack.Basic")); return Tag; }
 
 	/** Чи в одній команді. Гравці й призви Мага мають Team.Player, вороги й манекен Team.Enemy */

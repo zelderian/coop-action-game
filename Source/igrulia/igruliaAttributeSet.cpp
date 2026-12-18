@@ -2,6 +2,7 @@
 #include "Net/UnrealNetwork.h"
 #include "GameplayEffectExtension.h"
 #include "igruliaCharacter.h"
+#include "igruliaEnemy.h"
 #include "igruliaTags.h"
 
 UigruliaAttributeSet::UigruliaAttributeSet()
@@ -11,6 +12,8 @@ UigruliaAttributeSet::UigruliaAttributeSet()
 	InitHealth(100.f);
 	InitMaxStamina(100.f);
 	InitStamina(100.f);
+	InitMaxMana(100.f);
+	InitMana(0.f);
 }
 
 void UigruliaAttributeSet::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -21,6 +24,8 @@ void UigruliaAttributeSet::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 	DOREPLIFETIME_CONDITION_NOTIFY(UigruliaAttributeSet, MaxHealth, COND_None, REPNOTIFY_Always);
 	DOREPLIFETIME_CONDITION_NOTIFY(UigruliaAttributeSet, Stamina, COND_None, REPNOTIFY_Always);
 	DOREPLIFETIME_CONDITION_NOTIFY(UigruliaAttributeSet, MaxStamina, COND_None, REPNOTIFY_Always);
+	DOREPLIFETIME_CONDITION_NOTIFY(UigruliaAttributeSet, Mana, COND_None, REPNOTIFY_Always);
+	DOREPLIFETIME_CONDITION_NOTIFY(UigruliaAttributeSet, MaxMana, COND_None, REPNOTIFY_Always);
 }
 
 void UigruliaAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue)
@@ -36,6 +41,31 @@ void UigruliaAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribut
 	{
 		NewValue = FMath::Clamp(NewValue, 0.f, GetMaxStamina());
 	}
+	else if (Attribute == GetManaAttribute())
+	{
+		NewValue = FMath::Clamp(NewValue, 0.f, GetMaxMana());
+	}
+}
+
+bool UigruliaAttributeSet::PreGameplayEffectExecute(FGameplayEffectModCallbackData& Data)
+{
+	// Тип шкоди, щит ворога, блок і ухилення гравця, шок
+	if (Data.EvaluatedData.Attribute == GetHealthAttribute() && Data.EvaluatedData.Magnitude < 0.f)
+	{
+		FGameplayTagContainer Types;
+		Data.EffectSpec.GetAllAssetTags(Types);
+		AActor* Avatar = Data.Target.GetAvatarActor();
+		UAbilitySystemComponent* Attacker = Data.EffectSpec.GetEffectContext().GetInstigatorAbilitySystemComponent();
+		if (AigruliaEnemy* Enemy = Cast<AigruliaEnemy>(Avatar))
+		{
+			Data.EvaluatedData.Magnitude *= Enemy->GetIncomingDamageScale(Types, Attacker);
+		}
+		else if (AigruliaCharacter* Character = Cast<AigruliaCharacter>(Avatar))
+		{
+			Data.EvaluatedData.Magnitude *= Character->GetIncomingDamageScale(Types, Attacker, -Data.EvaluatedData.Magnitude);
+		}
+	}
+	return Super::PreGameplayEffectExecute(Data);
 }
 
 void UigruliaAttributeSet::PostGameplayEffectExecute(const FGameplayEffectModCallbackData& Data)
@@ -79,4 +109,14 @@ void UigruliaAttributeSet::OnRep_Stamina(const FGameplayAttributeData& OldValue)
 void UigruliaAttributeSet::OnRep_MaxStamina(const FGameplayAttributeData& OldValue)
 {
 	GAMEPLAYATTRIBUTE_REPNOTIFY(UigruliaAttributeSet, MaxStamina, OldValue);
+}
+
+void UigruliaAttributeSet::OnRep_Mana(const FGameplayAttributeData& OldValue)
+{
+	GAMEPLAYATTRIBUTE_REPNOTIFY(UigruliaAttributeSet, Mana, OldValue);
+}
+
+void UigruliaAttributeSet::OnRep_MaxMana(const FGameplayAttributeData& OldValue)
+{
+	GAMEPLAYATTRIBUTE_REPNOTIFY(UigruliaAttributeSet, MaxMana, OldValue);
 }

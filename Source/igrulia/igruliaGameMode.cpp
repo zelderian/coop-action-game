@@ -7,6 +7,9 @@
 #include "igruliaGameState.h"
 #include "igruliaCharacter.h"
 #include "igruliaEnemy.h"
+#include "igruliaEnemyData.h"
+#include "igruliaDamage.h"
+#include "igruliaBalance.h"
 #include "igruliaTags.h"
 #include "AbilitySystemComponent.h"
 #include "EngineUtils.h"
@@ -103,24 +106,94 @@ void AigruliaGameMode::DebugReviveAll()
 
 void AigruliaGameMode::DebugSpawnEnemies(APawn* NearPawn, int32 Count)
 {
-	if (!NearPawn || !DebugEnemyClass)
+	if (NearPawn)
+	{
+		// За 8 м перед гравцем, обличчям до нього
+		const FRotator Facing(0.f, NearPawn->GetActorRotation().Yaw, 0.f);
+		SpawnEnemiesAt(NearPawn->GetActorLocation() + Facing.Vector() * 800.f, (-Facing.Vector()).Rotation(), Count);
+	}
+}
+
+void AigruliaGameMode::SpawnEnemiesAt(const FVector& Center, const FRotator& Facing, int32 Count, UigruliaEnemyData* Data)
+{
+	if (!DebugEnemyClass)
 	{
 		return;
 	}
 
-	FActorSpawnParameters Params;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+	TArray<UigruliaEnemyData*> Squad;
+	Squad.Init(Data ? Data : DebugEnemyData.Get(), FMath::Clamp(Count, 1, 20));
+	SpawnSquadAt(Center, Facing, Squad);
+}
 
-	const FVector Forward = FRotator(0.f, NearPawn->GetActorRotation().Yaw, 0.f).Vector();
-	const FVector Right = FVector::CrossProduct(FVector::UpVector, Forward);
-
-	for (int32 i = 0; i < FMath::Clamp(Count, 1, 20); ++i)
+AigruliaEnemy* AigruliaGameMode::SpawnEnemy(const FVector& Location, const FRotator& Facing, UigruliaEnemyData* Data)
+{
+	const FTransform Transform(FRotator(0.f, Facing.Yaw, 0.f), Location);
+	AigruliaEnemy* Enemy = GetWorld()->SpawnActorDeferred<AigruliaEnemy>(DebugEnemyClass, Transform, nullptr, nullptr,
+		ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
+	if (Enemy)
 	{
-		// Півколом за 8 м перед гравцем
-		const float Offset = (i - (Count - 1) * 0.5f) * 200.f;
-		const FVector Location = NearPawn->GetActorLocation() + Forward * 800.f + Right * Offset + FVector(0.f, 0.f, 50.f);
-		const FRotator Rotation = (-Forward).Rotation();
-		AigruliaEnemy* Enemy = GetWorld()->SpawnActor<AigruliaEnemy>(DebugEnemyClass, Location, Rotation, Params);
-		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] spawned %s"), *GetNameSafe(Enemy));
+		if (Data)
+		{
+			Enemy->SetData(Data);
+		}
+		Enemy->FinishSpawning(Transform);
+	}
+	return Enemy;
+}
+
+void AigruliaGameMode::SpawnSquadAt(const FVector& Center, const FRotator& Facing, const TArray<UigruliaEnemyData*>& Squad)
+{
+	const FVector Right = FRotationMatrix(Facing).GetUnitAxis(EAxis::Y);
+	for (int32 i = 0; i < Squad.Num(); ++i)
+	{
+		const AigruliaEnemy* Enemy = SpawnEnemy(Center + Right * ((i - (Squad.Num() - 1) * 0.5f) * 200.f) + FVector(0.f, 0.f, 50.f), Facing, Squad[i]);
+		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] spawned %s (%s)"), *GetNameSafe(Enemy), *GetNameSafe(Squad[i]));
+	}
+}
+
+void AigruliaGameMode::DebugHitEnemies(float Damage, const FString& Type)
+{
+	const FGameplayTag Tag = Type == TEXT("Fire") ? igruliaTags::ElementFire()
+		: Type == TEXT("Frost") ? igruliaTags::ElementFrost()
+		: Type == TEXT("Lightning") ? igruliaTags::ElementLightning() : igruliaTags::DamagePhysical();
+	for (TActorIterator<AigruliaEnemy> It(GetWorld()); It; ++It)
+	{
+		UAbilitySystemComponent* ASC = It->GetAbilitySystemComponent();
+		if (It->IsDead() || !ASC)
+		{
+			continue;
+		}
+		igruliaDamage::Apply(ASC, ASC, Damage, Tag);
+	}
+}
+
+void AigruliaGameMode::DebugClearEnemies()
+{
+	for (TActorIterator<AigruliaEnemy> It(GetWorld()); It; ++It)
+	{
+		It->Destroy();
+	}
+}
+
+void AigruliaGameMode::HandleEnemyKilled(AigruliaEnemy* Enemy, AigruliaPlayerState* Killer)
+{
+	const int32 Reward = Enemy->GetData()->XpReward;
+	for (APlayerState* State : GameState->PlayerArray)
+	{
+		AigruliaPlayerState* Player = Cast<AigruliaPlayerState>(State);
+		if (!Player)
+		{
+			continue;
+		}
+		Player->AddXp(Player == Killer ? FMath::RoundToInt(Reward * (1.f + UigruliaBalance::Get().XpFinisherBonus)) : Reward);
+		if (Enemy->IsElite())
+		{
+			Player->QueueEchoOffer(Enemy->GetAffix());
+		}
+	}
+	if (Killer)
+	{
+		Killer->HandleKill();
 	}
 }
