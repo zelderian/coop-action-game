@@ -73,6 +73,14 @@ public:
 	UFUNCTION(Server, Reliable)
 	void Server_SetHero(EigruliaHero NewHero);
 
+	/** Сервер дізнається, які сили гравець поглинув раніше */
+	UFUNCTION(Server, Reliable)
+	void Server_LoadAbsorbed(uint8 Bits);
+
+	/** ТИМЧАСОВО: забути поглинуті сили (і в профілі), щоб перевірити перше поглинання ще раз */
+	UFUNCTION(Exec)
+	void ForgetAbsorbed();
+
 	/** ТИМЧАСОВО: заспавнити ворогів-мечників перед собою (SpawnEnemy 3) */
 	UFUNCTION(Exec)
 	void SpawnEnemy(int32 Count = 1);

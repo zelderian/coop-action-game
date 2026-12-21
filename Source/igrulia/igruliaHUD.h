@@ -24,6 +24,9 @@ private:
 	/** Смужки HP і напис ядра над ворогами, яких видно */
 	void DrawEnemies();
 
+	/** Асасин виходить за спиною: очі на колі навколо прицілу показують, з якого боку */
+	void DrawAmbush(const AigruliaCharacter* Character);
+
 	/** Шкали героя: енергія й прокляття Каэля або мана Наомі */
 	void DrawHero(const AigruliaCharacter* Character, const AigruliaPlayerState* State, float X, float Y, float Width);
 
@@ -33,6 +36,9 @@ private:
 
 	/** Рівень, відлуння і вибір 1 з 3 */
 	void DrawProgress(const AigruliaPlayerState* State);
+
+	/** Велика смуга HP стража або боса і його репліки. true = намальовано */
+	bool DrawBoss();
 
 	/** Утримання точки у дворі фортеці */
 	void DrawYard();

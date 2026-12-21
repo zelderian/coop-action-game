@@ -1,6 +1,7 @@
 #include "igruliaSquadSubsystem.h"
 #include "igrulia.h"
 #include "igruliaCharacter.h"
+#include "igruliaLantern.h"
 #include "igruliaEnemy.h"
 #include "igruliaEnemyData.h"
 #include "Engine/World.h"
@@ -28,6 +29,8 @@ namespace
 	constexpr float PriestReviveRadius = 2000.f;	// далі праведник до ядра не піде
 	constexpr float PriestFleeDistance = 650.f;	// ближче до гравця тікає
 	constexpr float PriestBackDistance = 1150.f;	// де тримається за своїми
+
+	constexpr float TogetherDistance = 700.f;	// ближче напарник вважається поруч
 
 	constexpr float SameLevel = 130.f;			// різниця висот, яка ще вважається одним рівнем
 	constexpr float ArcherTooClose = 450.f;		// ближче лучник відходить
@@ -185,19 +188,20 @@ void UigruliaSquadSubsystem::Think(float DeltaTime)
 	// Спершу живі гравці. Якщо таких немає, добивають тих, хто в нокауті
 	TArray<AigruliaCharacter*> Players;
 	TArray<AigruliaCharacter*> Downed;
+	TArray<AigruliaCharacter*> Veiled; // цих вороги не бачать
 	for (const APlayerState* State : GameState->PlayerArray)
 	{
 		AigruliaCharacter* Player = State ? State->GetPawn<AigruliaCharacter>() : nullptr;
 		if (Player && Player->IsAlive())
 		{
-			Players.Add(Player);
+			(Player->IsVeiled() ? Veiled : Players).Add(Player);
 		}
 		else if (Player && Player->IsDowned())
 		{
 			Downed.Add(Player);
 		}
 	}
-	if (Players.IsEmpty())
+	if (Players.IsEmpty() && Veiled.IsEmpty())
 	{
 		Players = Downed;
 	}
@@ -290,6 +294,10 @@ AigruliaCharacter* UigruliaSquadSubsystem::ChooseTarget(const AigruliaEnemy* Ene
 		{
 			Score -= 500.f;
 		}
+		if (Player->IsCarrying())
+		{
+			Score -= 250.f;
+		}
 
 		float NearestAlly = TNumericLimits<float>::Max();
 		for (const AigruliaCharacter* Other : Players)
@@ -341,7 +349,8 @@ void UigruliaSquadSubsystem::UpdateSquad(AigruliaCharacter* Player, FigruliaSqua
 		UpdatePriests(Player, Squad, Priests, Melee, DeltaTime);
 	}
 
-	Squad.bDuel = Elites.Num() > 0;
+	// Асасин нападає під прикриттям загону, а не сам на сам
+	Squad.bDuel = Elites.ContainsByPredicate([](const AigruliaEnemy* Elite) { return !Elite->IsShadow(); });
 	UpdateTerrain(Player, Squad, Melee);
 	if (Elites.Num() > 0)
 	{
@@ -370,6 +379,23 @@ void UigruliaSquadSubsystem::UpdateElites(AigruliaCharacter* Player, FigruliaSqu
 	{
 		if (Elite->IsBusy() || Elite->IsLeaping())
 		{
+			continue;
+		}
+		if (!Elite->IsInLeash(Player->GetActorLocation()))
+		{
+			Elite->OrderHold(Elite->GetHome()); // далеко за гравцем не женеться
+			continue;
+		}
+		if (Elite->IsShadow())
+		{
+			const float Wait = AllyDistance(Player) < TogetherDistance ? Elite->GetData()->TogetherDelay : 0.f;
+			if (!bSomeoneBusy && Elite->IsCooldownReady(Wait) && !AigruliaLantern::IsLit(GetWorld(), Elite->GetActorLocation()))
+			{
+				Elite->BeginVanish();
+				return;
+			}
+			const float Around = AngleAround(Center, Elite->GetActorLocation()) + Squad.SpinDirection * 30.f;
+			Elite->OrderHold(PointAround(FVector(Center.X, Center.Y, Squad.GroundZ), Around, 750.f));
 			continue;
 		}
 		if (!bSomeoneBusy && Elite->IsCooldownReady())
@@ -519,6 +545,46 @@ float UigruliaSquadSubsystem::NearestPlayerDistance(const FVector& Point) const
 		if (Player && Player->IsAlive())
 		{
 			Best = FMath::Min(Best, static_cast<float>(FVector::Dist(Player->GetActorLocation(), Point)));
+		}
+	}
+	return Best;
+}
+
+float UigruliaSquadSubsystem::AllyDistance(const AigruliaCharacter* Player) const
+{
+	float Best = TNumericLimits<float>::Max();
+	for (const APlayerState* State : GetWorld()->GetGameState()->PlayerArray)
+	{
+		const AigruliaCharacter* Other = State ? State->GetPawn<AigruliaCharacter>() : nullptr;
+		if (Other && Other != Player && Other->IsAlive())
+		{
+			Best = FMath::Min(Best, static_cast<float>(FVector::Dist(Other->GetActorLocation(), Player->GetActorLocation())));
+		}
+	}
+	return Best;
+}
+
+AigruliaCharacter* UigruliaSquadSubsystem::FindLoneliestPlayer() const
+{
+	AigruliaCharacter* Best = nullptr;
+	float BestDist = -1.f;
+	const AGameStateBase* GameState = GetWorld()->GetGameState();
+	if (!GameState)
+	{
+		return nullptr;
+	}
+	for (const APlayerState* State : GameState->PlayerArray)
+	{
+		AigruliaCharacter* Player = State ? State->GetPawn<AigruliaCharacter>() : nullptr;
+		if (Player && Player->IsAlive() && !Player->IsVeiled())
+		{
+			// Удвох відстань однакова в обох: нічию розв'язує випадок
+			const float Dist = FMath::Min(AllyDistance(Player), 1.e6f) + FMath::FRand();
+			if (Dist > BestDist)
+			{
+				BestDist = Dist;
+				Best = Player;
+			}
 		}
 	}
 	return Best;

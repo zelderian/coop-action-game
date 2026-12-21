@@ -106,9 +106,17 @@ public:
 
 	// ----- Бій -----
 
-	/** Живий і не оглушений */
-	bool CanAct() const { return IsAlive() && !bStunned; }
+	/** Живий, не оглушений і руки вільні */
+	bool CanAct() const { return IsAlive() && !bStunned && !bCarrying; }
 	bool IsStunned() const { return bStunned; }
+
+	/** Несе лампаду: повільний, не б'ється і не ухиляється */
+	bool IsCarrying() const { return bCarrying; }
+	void SetCarrying(bool bCarry) { bCarrying = bCarry; }
+	/** Тіньова завіса Наомі: вороги не бачать. Власний удар її знімає, зате він сильніший */
+	bool IsVeiled() const { return bVeiled; }
+	void SetVeil(float Duration);
+
 	float GetStamina() const;
 
 	/** Стани, блок, оглушення (на всіх машинах) */
@@ -123,9 +131,11 @@ public:
 	// Сервер
 	void HandleAttackHits(int32 Count);
 	void HandleDodge();
+	void MakeInvulnerable(float Duration);
 
 	/** Сам гравець: перервати удар (сервер дізнається через GAS) */
 	void InterruptAttack();
+	bool IsAttackActive() const;
 	void SpendStamina(float Amount);
 	void Stun(float Duration);
 	float GetIncomingDamageScale(const FGameplayTagContainer& Types, const UAbilitySystemComponent* Attacker, float Damage);
@@ -222,6 +232,16 @@ protected:
 	UPROPERTY(Replicated)
 	bool bStunned = false;
 
+	UPROPERTY(Replicated)
+	bool bCarrying = false;
+
+	UPROPERTY(ReplicatedUsing = OnRep_Veiled)
+	bool bVeiled = false;
+
+	UFUNCTION()
+	void OnRep_Veiled();
+
+	float VeilLeft = 0.f;
 	float StunLeft = 0.f;
 	float StaminaQuiet = 0.f;
 	double InvulnerableUntil = -1.0;
@@ -231,7 +251,6 @@ protected:
 
 	/** Кнопки героїв. Читаються напряму: комбінації рун потребують WASD, які зайняті рухом */
 	void TickInput();
-	bool IsAttackActive() const;
 
 	float DefaultWalkSpeed = 500.f;
 	int32 DefaultJumpMaxCount = 2;
@@ -268,6 +287,7 @@ protected:
 	void Server_SetReviveHeld(bool bHeld);
 
 	virtual void BeginPlay() override;
+	virtual void Landed(const FHitResult& Hit) override;
 	virtual bool CanJumpInternal_Implementation() const override;
 
 	/** Клієнт: коли прийшов PlayerState, ініціалізуємо GAS з ним */

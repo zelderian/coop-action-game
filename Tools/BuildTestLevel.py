@@ -55,6 +55,43 @@ knight = enemy_data(
     extra_attacks=[attack(damage=30, reach=1000, windup_time=1.5, recovery_time=2.0, wave=True, cooldown=8, min_distance=0)],
     body_color=unreal.LinearColor(0.01, 0.01, 0.015, 1), weapon_length=1.7)
 
+assassin = enemy_data(
+    "DA_ShadowAssassin", max_health=200, run_speed=620, circle_speed=380, turn_speed=600, has_core=False,
+    elite=True, affixes=[affix.FIRE, affix.FROST, affix.BLEED], xp_reward=100, shadow=True, stun_time=2.0,
+    attack_damage=25, attack_range=190, attack_radius=80, windup_time=0.3, second_windup_time=0.3, attack_cooldown=3.5,
+    double_strike_chance=0, combo_hits=3, emerge_sound=unreal.load_asset("/Engine/VREditor/Sounds/UI/Teleport_Mode_Entered"),
+    body_color=unreal.LinearColor(0.02, 0.008, 0.03, 1), weapon_length=0.55)
+
+# Страж воріт: посилений Чорний лицар, прив'язаний до місця. Власний дизайн буде пізніше
+guard = enemy_data(
+    "DA_GateGuard", max_health=500, run_speed=400, circle_speed=220, turn_speed=240, has_core=False,
+    elite=True, affixes=[affix.FIRE, affix.FROST, affix.BLEED], xp_reward=150, title="GUARD OF THE GATE", leash_radius=1700, sight_range=1500,
+    attack_damage=28, attack_range=250, attack_radius=110, windup_time=0.9, second_windup_time=0.55, combo_hits=2, combo_damage_scale=0.7,
+    attack_cooldown=1.6, double_strike_chance=0, double_strike_recovery=1.1,
+    extra_attacks=[
+        attack(damage=30, reach=1100, windup_time=1.4, recovery_time=1.8, wave=True, cooldown=9, min_distance=0),
+        attack(damage=30, reach=380, windup_time=1.2, recovery_time=1.4, slam=True, knockback=600, cooldown=8)],
+    absorb=unreal.EigruliaAbsorb.DARK_WAVE, body_color=unreal.LinearColor(0.03, 0.025, 0.012, 1), weapon_length=1.8)
+
+# Магістр ордену. Stages: 1 = лицар, 2 = збирач, 4 = темрява. Правила фаз у igruliaMagister.cpp
+magister = enemy_data(
+    "DA_Magister", actor_class=unreal.igruliaMagister, max_health=1100, run_speed=430, circle_speed=230, turn_speed=300, has_core=False,
+    elite=True, xp_reward=400, title="MAGISTER OF THE ORDER", leash_radius=2050, sight_range=1500,
+    attack_damage=24, attack_range=240, attack_radius=105, windup_time=0.75, second_windup_time=0.5, combo_hits=3, combo_damage_scale=0.6,
+    attack_cooldown=1.3, double_strike_chance=0, double_strike_recovery=1.2,
+    extra_attacks=[
+        attack(damage=26, reach=180, radius=100, lunge=600, windup_time=0.95, recovery_time=1.1, cooldown=6, min_distance=330),
+        attack(damage=30, reach=420, windup_time=1.3, recovery_time=1.4, slam=True, knockback=700, cooldown=9, stages=6),
+        attack(damage=32, reach=360, radius=170, windup_time=1.1, recovery_time=1.0, cooldown=5, stages=2),
+        attack(damage=24, reach=1400, windup_time=1.2, recovery_time=1.4, wave=True, cooldown=8, min_distance=250, stages=4)],
+    body_color=unreal.LinearColor(0.2, 0.19, 0.2, 1), weapon_length=1.5)
+
+# Що команда поглинає з еліт (поле з'явилося пізніше за самі асети)
+for data, power in ((knight, unreal.EigruliaAbsorb.DARK_WAVE), (assassin, unreal.EigruliaAbsorb.SHADOW)):
+    if data.get_editor_property("absorb") == unreal.EigruliaAbsorb.NONE:
+        data.set_editor_property("absorb", power)
+        assets.save_loaded_asset(data, False)
+
 # Спеціалісти дають більше досвіду за рядових (поле з'явилося пізніше за самі асети)
 for data, reward in ((halberdier, 20), (archer, 15), (priest, 25)):
     if data.get_editor_property("xp_reward") == 10:
@@ -152,7 +189,10 @@ pad("HEAL TEAM", (-900, -900, 5), unreal.EigruliaPadAction.HEAL_TEAM)
 
 pad("KAEL", (-900, 900, 5), unreal.EigruliaPadAction.BECOME_KAEL)
 pad("NAOMI", (-900, 1250, 5), unreal.EigruliaPadAction.BECOME_NAOMI)
+pad("START RUN", (-900, -550, 5), unreal.EigruliaPadAction.START_RUN)
 pad("XP + ECHO", (-900, -1250, 5), unreal.EigruliaPadAction.GIVE_REWARD)
+pad("THRONE HALL", (-900, -1600, 5), unreal.EigruliaPadAction.GO_TO_BOSS)
+pad("ELITE POWERS", (-900, -1950, 5), unreal.EigruliaPadAction.LEARN_POWERS)
 
 dummy = unreal.load_object(None, "/Game/ThirdPerson/Blueprints/BP_Dummy.BP_Dummy_C")
 for i, y in enumerate((-1500, -1750, -2000)):
@@ -192,6 +232,8 @@ pad("PRIEST SQUAD", (800, 1000, 5), SPAWN, 1, (4300, 0, 60), 180,
     squad=[archer, swordsman, halberdier, priest, swordsman, swordsman])
 pad("BLACK KNIGHT", (800, -1400, 5), SPAWN, 1, (4300, 0, 60), 180, squad=[knight])
 pad("KNIGHT + SQUAD", (800, 1400, 5), SPAWN, 1, (4300, 0, 60), 180, squad=[swordsman, swordsman, knight, halberdier, archer])
+pad("ASSASSIN", (300, -1400, 5), SPAWN, 1, (4300, 0, 60), 180, squad=[assassin])
+pad("ASSASSIN + SQUAD", (300, 1400, 5), SPAWN, 1, (4300, 0, 60), 180, squad=[swordsman, assassin, swordsman, archer])
 pad("CLEAR", (1300, 900, 5), unreal.EigruliaPadAction.CLEAR_ENEMIES)
 
 # ----- Паркур (північ, +Y): стрибок ~127 см, подвійний ~250 см -----

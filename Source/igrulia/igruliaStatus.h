@@ -30,6 +30,15 @@ enum class EigruliaAffix : uint8
 	Bleed
 };
 
+/** Сила еліти, яку команда поглинає після першої перемоги. Лишається назавжди */
+UENUM(BlueprintType)
+enum class EigruliaAbsorb : uint8
+{
+	None,
+	DarkWave,	// Чорний лицар: Каэль б'є хвилею, Наомі кидає широку
+	Shadow		// Тіньовий асасин: Каэль іде крізь тінь, Наомі ховає союзника
+};
+
 namespace igruliaAffix
 {
 	EigruliaStatus GetStatus(EigruliaAffix Affix);

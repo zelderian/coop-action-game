@@ -7,7 +7,10 @@
 #include "igruliaGE_InitStats.h"
 #include "igruliaBalance.h"
 #include "igruliaKael.h"
+#include "igruliaProfile.h"
+#include "igruliaRun.h"
 #include "AbilitySystemComponent.h"
+#include "Engine/GameInstance.h"
 #include "GameFramework/GameStateBase.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
@@ -76,11 +79,49 @@ void AigruliaPlayerState::InitializeAbilitySystem()
 		SetHero(Kaels > Naomis ? EigruliaHero::Naomi : EigruliaHero::Kael);
 	}
 
+	if (bTravelled)
+	{
+		RefreshStats();
+		AbilitySystemComponent->SetNumericAttributeBase(UigruliaAttributeSet::GetHealthAttribute(), AttributeSet->GetMaxHealth() * TravelHealth);
+		AbilitySystemComponent->SetNumericAttributeBase(UigruliaAttributeSet::GetManaAttribute(), TravelResource);
+		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s arrives: %s, level %d, echoes %d, HP %.0f/%.0f"), *GetPlayerName(),
+			*UEnum::GetValueAsString(Hero), Level, Echoes.Num(), AttributeSet->GetHealth(), AttributeSet->GetMaxHealth());
+	}
+
 	// Тег команди реплікується, щоб клієнти теж знали, хто свій (для інтерфейсу)
 	AbilitySystemComponent->AddLooseGameplayTag(igruliaTags::TeamPlayer(), 1, EGameplayTagReplicationState::TagOnly);
 
 	AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
 		UigruliaAttributeSet::GetHealthAttribute()).AddUObject(this, &AigruliaPlayerState::OnHealthChanged);
+}
+
+void AigruliaPlayerState::CopyProperties(APlayerState* PlayerState)
+{
+	Super::CopyProperties(PlayerState);
+	AigruliaPlayerState* Next = Cast<AigruliaPlayerState>(PlayerState);
+	if (!Next || Hero == EigruliaHero::None)
+	{
+		return;
+	}
+	const UigruliaRunSubsystem* Run = GetGameInstance() ? GetGameInstance()->GetSubsystem<UigruliaRunSubsystem>() : nullptr;
+	const bool bNewRun = Run && Run->IsNewRun();
+
+	Next->bTravelled = true;
+	Next->Hero = Hero;
+	Next->Level = Level;
+	Next->Xp = Xp;
+	Next->SkillPoints = SkillPoints;
+	Next->Absorbed = Absorbed;
+	// Загиблий або той, кого не встигли підняти, повертається з половиною HP
+	const float Fraction = AttributeSet->GetHealth() / FMath::Max(AttributeSet->GetMaxHealth(), 1.f);
+	Next->TravelHealth = bNewRun ? 1.f : Fraction > 0.f ? Fraction : 0.5f;
+	Next->TravelResource = !bNewRun ? AttributeSet->GetMana() : Hero == EigruliaHero::Naomi ? AttributeSet->GetMaxMana() : 0.f;
+	if (!bNewRun)
+	{
+		Next->Echoes = Echoes;
+		Next->Offer = Offer;
+		Next->OfferQueue = OfferQueue;
+	}
 }
 
 void AigruliaPlayerState::RestoreFullHealth()
@@ -111,6 +152,7 @@ void AigruliaPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 	DOREPLIFETIME(AigruliaPlayerState, Xp);
 	DOREPLIFETIME(AigruliaPlayerState, SkillPoints);
 	DOREPLIFETIME(AigruliaPlayerState, Echoes);
+	DOREPLIFETIME(AigruliaPlayerState, Absorbed);
 	DOREPLIFETIME_CONDITION(AigruliaPlayerState, Offer, COND_OwnerOnly);
 }
 
@@ -238,6 +280,37 @@ void AigruliaPlayerState::Server_ChooseEcho_Implementation(int32 Index)
 	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s takes echo %s (x%d)"), *GetPlayerName(), *UEnum::GetValueAsString(Chosen), GetEchoStacks(Chosen));
 	RefreshStats();
 	MakeOffer();
+}
+
+// ----- Поглинуті сили -----
+
+bool AigruliaPlayerState::HasAbsorbed(EigruliaAbsorb Power) const
+{
+	return Power == EigruliaAbsorb::None || (Absorbed & UigruliaProfile::ToBit(Power)) != 0;
+}
+
+void AigruliaPlayerState::Absorb(EigruliaAbsorb Power)
+{
+	if (!HasAbsorbed(Power))
+	{
+		Absorbed |= UigruliaProfile::ToBit(Power);
+		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s ABSORBS %s"), *GetPlayerName(), *UEnum::GetValueAsString(Power));
+		Client_Absorbed(Power, Absorbed);
+	}
+}
+
+void AigruliaPlayerState::Client_Absorbed_Implementation(EigruliaAbsorb Power, uint8 Bits)
+{
+	UigruliaProfile::SaveAbsorbed(UigruliaProfile::LoadAbsorbed() | Bits);
+	const bool bMage = Hero == EigruliaHero::Naomi;
+	Notice = Power == EigruliaAbsorb::DarkWave ? (bMage ? TEXT("ABSORBED: Dark Wave, a new spell in your book") : TEXT("ABSORBED: Dark Wave, press F"))
+		: (bMage ? TEXT("ABSORBED: Shadow Veil, a new spell in your book") : TEXT("ABSORBED: Shadow Dash, press C"));
+	NoticeEnds = GetWorld()->GetTimeSeconds() + 7.0;
+}
+
+FString AigruliaPlayerState::GetNotice() const
+{
+	return GetWorld()->GetTimeSeconds() < NoticeEnds ? Notice : FString();
 }
 
 // ----- Множники -----

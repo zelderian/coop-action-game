@@ -105,6 +105,18 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Stamina")
 	float BlockSpeed = 0.45f;
 
+	// ----- Лампада (ціль «донести») -----
+
+	/** Швидкість того, хто несе */
+	UPROPERTY(Config, EditAnywhere, Category = "Lantern")
+	float CarrySpeed = 0.75f;
+	/** У цьому колі розбиті лати не збираються, а тіні не зникають */
+	UPROPERTY(Config, EditAnywhere, Category = "Lantern")
+	float LanternRadius = 700.f;
+	/** Скільки секунд ядро витримує світло */
+	UPROPERTY(Config, EditAnywhere, Category = "Lantern")
+	float LanternCoreTime = 1.2f;
+
 	// ----- Каэль: коса -----
 
 	UPROPERTY(EditAnywhere, Config, Category = "Kael")
@@ -135,6 +147,77 @@ public:
 	UPROPERTY(EditAnywhere, Config, Category = "Kael")
 	float OverloadRadius = 350.f;
 
+	/** Влучання кинутою косою */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael")
+	float EnergyPerThrowHit = 10.f;
+
+	// ----- Каэль: насичення коси енергією -----
+
+	UPROPERTY(EditAnywhere, Config, Category = "Kael")
+	float InfuseCost = 40.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael")
+	float InfuseTime = 8.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael")
+	float InfuseDamage = 0.3f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael")
+	float InfuseReach = 1.2f;
+
+	// ----- Каэль: спритність -----
+
+	/** Наскільки Каэль швидший за Наомі */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float KaelSpeed = 1.15f;
+	/** Частка швидкості, яка лишається під час удару косою */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float KaelAttackSpeed = 0.8f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float KaelDodgeCooldown = 0.2f;
+	/** Частка гравітації під час удару в повітрі */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float AirAttackGravity = 0.35f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float PlungeSpeed = 2400.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float PlungeDamage = 35.f;
+	/** Надбавка за падіння з 10 м. Нижче менше, вище не росте */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float PlungeHeightBonus = 0.6f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float PlungeRadius = 300.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float PlungeStun = 0.8f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float PlungeCooldown = 2.f;
+	/** Крок крізь портал до коси: витривалість, шкода й оглушення того, в кому вона застрягла */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float StepCost = 35.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float StepDamage = 15.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float StepStun = 0.4f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float StepInvulnerable = 0.15f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float StepCooldown = 8.f;
+	/** Далі портал не дістає */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float StepRange = 1500.f;
+	/** Далі ворога не притягує */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float PullDistance = 1800.f;
+	/** Ухилення в останню мить і відбитий удар: енергія і сильніший наступний удар */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float PerfectEnergy = 15.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float CounterDamage = 0.5f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float CounterTime = 2.f;
+	/** Блок, піднятий так близько до удару, відбиває його безкоштовно */
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float ParryWindow = 0.25f;
+	UPROPERTY(EditAnywhere, Config, Category = "Kael agility")
+	float ParryStun = 1.f;
+
 	// ----- Каэль: прокляття і голод -----
 
 	UPROPERTY(EditAnywhere, Config, Category = "Curse")
@@ -162,6 +245,29 @@ public:
 	float HungerDuration = 6.f;
 	UPROPERTY(EditAnywhere, Config, Category = "Curse")
 	float HungerDamage = 0.3f;
+
+	// ----- Поглинуті сили -----
+
+	UPROPERTY(EditAnywhere, Config, Category = "Absorbed")
+	float WaveCost = 25.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Absorbed")
+	float WaveDamage = 35.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Absorbed")
+	float WaveRange = 1000.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Absorbed")
+	float WaveCooldown = 6.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Absorbed")
+	float ShadowDashCost = 20.f;
+	/** Шкода всім, крізь кого Каэль пройшов */
+	UPROPERTY(EditAnywhere, Config, Category = "Absorbed")
+	float ShadowDashDamage = 15.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Absorbed")
+	float ShadowDashRange = 650.f;
+	UPROPERTY(EditAnywhere, Config, Category = "Absorbed")
+	float ShadowDashCooldown = 8.f;
+	/** Удар із завіси сильніший у стільки разів */
+	UPROPERTY(EditAnywhere, Config, Category = "Absorbed")
+	float VeilAmbush = 1.5f;
 
 	// ----- Наомі -----
 

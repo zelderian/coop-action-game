@@ -1,6 +1,8 @@
 #include "igruliaDamage.h"
 #include "igruliaGE_Damage.h"
 #include "igruliaAttributeSet.h"
+#include "igruliaBalance.h"
+#include "igruliaCharacter.h"
 #include "igruliaEnemy.h"
 #include "igruliaGameMode.h"
 #include "igruliaPlayerState.h"
@@ -46,6 +48,12 @@ bool igruliaDamage::Hit(UAbilitySystemComponent* Source, UAbilitySystemComponent
 	else if (Player)
 	{
 		Damage *= Player->GetDamageScale();
+		AigruliaCharacter* Hidden = Cast<AigruliaCharacter>(Source->GetAvatarActor());
+		if (Hidden && Hidden->IsVeiled())
+		{
+			Damage *= UigruliaBalance::Get().VeilAmbush;
+			Hidden->SetVeil(0.f); // ударив, отже його видно
+		}
 	}
 	if (Damage <= 0.f)
 	{

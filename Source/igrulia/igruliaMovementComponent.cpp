@@ -64,6 +64,12 @@ float UigruliaMovementComponent::GetMaxBrakingDeceleration() const
 	{
 		return 0.f;
 	}
+	// Каэль у повітрі легкий: розгін від ривка, стіни чи кроку крізь портал не гасне
+	const AigruliaCharacter* Hero = Cast<AigruliaCharacter>(CharacterOwner);
+	if (IsFalling() && Hero && Hero->GetHero() == EigruliaHero::Kael)
+	{
+		return 150.f;
+	}
 	// Після стрибка від стіни політ не гальмується, інакше до сусідньої стіни не долетіти
 	return IsFalling() && !LastWallNormal.IsZero() ? 100.f : Super::GetMaxBrakingDeceleration();
 }
@@ -111,6 +117,16 @@ void UigruliaMovementComponent::UpdateCharacterStateBeforeMovement(float DeltaSe
 	if (bWantsDodge)
 	{
 		TryDodge();
+	}
+	if (bPlunging)
+	{
+		if (IsFalling())
+		{
+			const FVector Steer = Acceleration.GetSafeNormal2D() * 250.f;
+			Velocity = FVector(Steer.X, Steer.Y, -UigruliaBalance::Get().PlungeSpeed);
+			return; // жодних стін і країв
+		}
+		bPlunging = false;
 	}
 
 	// Паркур починається тільки в повітрі й тільки коли гравець тисне рух
@@ -300,6 +316,10 @@ void UigruliaMovementComponent::OnMovementModeChanged(EMovementMode PreviousMove
 		DodgeLeft = 0.f;
 		Velocity = Velocity.GetClampedToMaxSize2D(MaxWalkSpeed);
 	}
+	if (IsMovingOnGround() || IsMantling() || IsWallRunning())
+	{
+		bAirDodgeUsed = false;
+	}
 	if (IsMovingOnGround() || IsMantling())
 	{
 		LastWallNormal = FVector::ZeroVector;
@@ -318,6 +338,7 @@ namespace
 		bool bDodge = false;
 		bool bAttack = false;
 		bool bCast = false;
+		bool bPlunge = false;
 		float DodgeLeft = 0.f;
 		float DodgeCooldownLeft = 0.f;
 		FVector DodgeDirection = FVector::ForwardVector;
@@ -328,19 +349,20 @@ namespace
 			bDodge = false;
 			bAttack = false;
 			bCast = false;
+			bPlunge = false;
 			DodgeLeft = 0.f;
 			DodgeCooldownLeft = 0.f;
 		}
 
 		virtual uint8 GetCompressedFlags() const override
 		{
-			return Super::GetCompressedFlags() | (bDodge ? FLAG_Custom_0 : 0) | (bAttack ? FLAG_Custom_1 : 0) | (bCast ? FLAG_Custom_2 : 0);
+			return Super::GetCompressedFlags() | (bDodge ? FLAG_Custom_0 : 0) | (bAttack ? FLAG_Custom_1 : 0) | (bCast ? FLAG_Custom_2 : 0) | (bPlunge ? FLAG_Custom_3 : 0);
 		}
 
 		virtual bool CanCombineWith(const FSavedMovePtr& NewMove, ACharacter* Character, float MaxDelta) const override
 		{
 			const FigruliaSavedMove* Other = static_cast<const FigruliaSavedMove*>(NewMove.Get());
-			return bDodge == Other->bDodge && bAttack == Other->bAttack && bCast == Other->bCast && (DodgeLeft > 0.f) == (Other->DodgeLeft > 0.f) && Super::CanCombineWith(NewMove, Character, MaxDelta);
+			return bDodge == Other->bDodge && bAttack == Other->bAttack && bCast == Other->bCast && bPlunge == Other->bPlunge && (DodgeLeft > 0.f) == (Other->DodgeLeft > 0.f) && Super::CanCombineWith(NewMove, Character, MaxDelta);
 		}
 
 		virtual bool IsImportantMove(const FSavedMovePtr& LastAckedMove) const override
@@ -355,6 +377,7 @@ namespace
 			bDodge = Move->bWantsDodge;
 			bAttack = Move->bAttacking;
 			bCast = Move->bCasting;
+			bPlunge = Move->bPlunging;
 			DodgeLeft = Move->DodgeLeft;
 			DodgeCooldownLeft = Move->DodgeCooldownLeft;
 			DodgeDirection = Move->DodgeDirection;
@@ -366,6 +389,7 @@ namespace
 			UigruliaMovementComponent* Move = CastChecked<UigruliaMovementComponent>(Character->GetCharacterMovement());
 			Move->bAttacking = bAttack;
 			Move->bCasting = bCast;
+			Move->bPlunging = bPlunge;
 			Move->DodgeLeft = DodgeLeft;
 			Move->DodgeCooldownLeft = DodgeCooldownLeft;
 			Move->DodgeDirection = DodgeDirection;
@@ -395,13 +419,21 @@ void UigruliaMovementComponent::UpdateFromCompressedFlags(uint8 Flags)
 	bWantsDodge = (Flags & FSavedMove_Character::FLAG_Custom_0) != 0;
 	bAttacking = (Flags & FSavedMove_Character::FLAG_Custom_1) != 0;
 	bCasting = (Flags & FSavedMove_Character::FLAG_Custom_2) != 0;
+	const AigruliaCharacter* Hero = Cast<AigruliaCharacter>(CharacterOwner);
+	bPlunging = (Flags & FSavedMove_Character::FLAG_Custom_3) != 0 && Hero && Hero->CanAct() && Hero->GetKael()->HasScythe();
 }
 
 void UigruliaMovementComponent::TryDodge()
 {
 	bWantsDodge = false;
 	AigruliaCharacter* Hero = Cast<AigruliaCharacter>(CharacterOwner);
-	if (!Hero || DodgeLeft > 0.f || DodgeCooldownLeft > 0.f || !IsMovingOnGround() || !Hero->CanAct())
+	if (!Hero || DodgeLeft > 0.f || DodgeCooldownLeft > 0.f || bPlunging || !Hero->CanAct())
+	{
+		return;
+	}
+	// У повітрі ривок має тільки Каэль, один до приземлення
+	const bool bAir = !IsMovingOnGround();
+	if (bAir && ((!IsFalling() && !IsWallRunning()) || !CanParkour() || (bAirDodgeUsed && !CharacterOwner->bClientUpdating)))
 	{
 		return;
 	}
@@ -412,8 +444,15 @@ void UigruliaMovementComponent::TryDodge()
 		return;
 	}
 	DodgeDirection = Acceleration.IsNearlyZero() ? CharacterOwner->GetActorForwardVector() : Acceleration.GetSafeNormal2D();
+	if (bAir)
+	{
+		SetMovementMode(MOVE_Falling);
+		bAirDodgeUsed = true;
+		Velocity.Z = 0.f;
+	}
 	DodgeLeft = Balance.DodgeTime;
-	DodgeCooldownLeft = Balance.DodgeTime + Balance.DodgeCooldown;
+	DodgeCooldownLeft = Balance.DodgeTime + (Hero->GetHero() == EigruliaHero::Kael ? Balance.KaelDodgeCooldown : Balance.DodgeCooldown);
+	LastDodgeTime = GetWorld()->GetTimeSeconds();
 	if (CharacterOwner->HasAuthority())
 	{
 		Hero->HandleDodge();
@@ -451,7 +490,35 @@ float UigruliaMovementComponent::GetMaxSpeed() const
 {
 	const AigruliaCharacter* Hero = Cast<AigruliaCharacter>(CharacterOwner);
 	const float Speed = Super::GetMaxSpeed();
-	return Hero && IsMovingOnGround() ? Speed * Hero->GetSpeedScale() * (bAttacking ? UigruliaBalance::Get().AttackSpeed : 1.f) : Speed;
+	if (!Hero)
+	{
+		return Speed;
+	}
+	const UigruliaBalance& Balance = UigruliaBalance::Get();
+	const bool bKael = Hero->GetHero() == EigruliaHero::Kael && Hero->IsAlive();
+	const float Base = Speed * (bKael ? Balance.KaelSpeed : 1.f) * (Hero->IsCarrying() ? Balance.CarrySpeed : 1.f);
+	return IsMovingOnGround() ? Base * Hero->GetSpeedScale() * (!bAttacking ? 1.f : bKael ? Balance.KaelAttackSpeed : Balance.AttackSpeed) : Base;
+}
+
+float UigruliaMovementComponent::GetGravityZ() const
+{
+	const float Gravity = Super::GetGravityZ();
+	if (!IsFalling() || bPlunging)
+	{
+		return Gravity;
+	}
+	if (DodgeLeft > 0.f)
+	{
+		return 0.f; // ривок у повітрі йде рівно
+	}
+	// Удари в повітрі трохи тримають Каэля над землею
+	const AigruliaCharacter* Hero = Cast<AigruliaCharacter>(CharacterOwner);
+	return bAttacking && Velocity.Z < 0.f && Hero && Hero->GetHero() == EigruliaHero::Kael ? Gravity * UigruliaBalance::Get().AirAttackGravity : Gravity;
+}
+
+bool UigruliaMovementComponent::JustDodged() const
+{
+	return DodgeLeft > 0.f || GetWorld()->GetTimeSeconds() - LastDodgeTime < UigruliaBalance::Get().DodgeTime + 0.15f;
 }
 
 FRotator UigruliaMovementComponent::ComputeOrientToMovementRotation(const FRotator& CurrentRotation, float DeltaTime, FRotator& DeltaRotation) const

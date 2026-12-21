@@ -1,4 +1,4 @@
-// Двір фортеці: утримати точку, поки сервер насилає хвилі. Керівник витрачає «кредити» на ворогів,
+// Керівник карти: насилає хвилі, поки команда виконує мету (утримати точку або вбити еліту). Керівник витрачає «кредити» на ворогів,
 // складність росте з часом і кількістю гравців. Мета виконана = відкривається портал
 
 #pragma once
@@ -9,6 +9,8 @@
 
 class UigruliaEnemyData;
 class AigruliaEnemy;
+class AigruliaLantern;
+class AigruliaGate;
 
 /** Ворог, якого може купити керівник */
 USTRUCT(BlueprintType)
@@ -32,9 +34,18 @@ struct FigruliaWaveUnit
 };
 
 UENUM(BlueprintType)
+enum class EigruliaGoal : uint8
+{
+	HoldPoint,	// стояти на точці, еліта приходить посеред бою
+	KillElite,	// еліта чекає на місці керівника, портал відкриє її смерть
+	Carry,		// донести лампаду з ItemLocation до місця керівника
+	Boss		// страж біля воріт, за ними на місці керівника бос
+};
+
+UENUM(BlueprintType)
 enum class EigruliaYardState : uint8
 {
-	Waiting,	// ніхто ще не став на точку
+	Waiting,	// ніхто ще не дійшов до точки
 	Holding,
 	Portal,		// мета виконана, треба дійти до порталу
 	Cleared
@@ -52,14 +63,26 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 
 	EigruliaYardState GetState() const { return State; }
+	EigruliaGoal GetGoal() const { return Goal; }
+	bool HasNextMap() const { return !NextMap.IsEmpty(); }
 	float GetProgress() const { return Progress; }
 	int32 GetWave() const { return Wave; }
 	bool IsHeld() const { return bHeld; }
 	float GetHoldRadius() const { return HoldRadius; }
 	FVector GetPortalLocation() const { return PortalLocation; }
+	const AigruliaLantern* GetLantern() const { return Lantern; }
+	bool IsGateOpen() const { return bGateOpen; }
+	FVector GetGuardLocation() const { return GuardLocation; }
 
 protected:
 	virtual void BeginPlay() override;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard", Replicated)
+	EigruliaGoal Goal = EigruliaGoal::HoldPoint;
+
+	/** Куди веде портал. Порожньо = кінець забігу */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard", Replicated)
+	FString NextMap;
 
 	/** Скільки секунд треба простояти на точці (разом) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard")
@@ -90,9 +113,9 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard")
 	TArray<FigruliaWaveUnit> Units;
 
-	/** Виходить один раз, коли утримано EliteProgress */
+	/** Одна випадкова з цих еліт виходить, коли утримано EliteProgress */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard")
-	TObjectPtr<UigruliaEnemyData> Elite;
+	TArray<TObjectPtr<UigruliaEnemyData>> Elites;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard")
 	float EliteProgress = 0.6f;
@@ -103,6 +126,26 @@ protected:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard", Replicated)
 	FVector PortalLocation = FVector::ZeroVector;
+
+	/** Де лежить лампада на початку (лише для Carry) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard")
+	FVector ItemLocation = FVector::ZeroVector;
+
+	/** Хто стереже ворота (лише для Boss). Його смерть відчиняє їх і лікує команду */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard")
+	TObjectPtr<UigruliaEnemyData> GuardData;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard", Replicated)
+	FVector GuardLocation = FVector::ZeroVector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Yard")
+	TObjectPtr<UigruliaEnemyData> BossData;
+
+	UPROPERTY(Replicated)
+	bool bGateOpen = false;
+
+	UPROPERTY(Replicated)
+	TObjectPtr<AigruliaLantern> Lantern;
 
 	UPROPERTY(Replicated)
 	EigruliaYardState State = EigruliaYardState::Waiting;
@@ -120,6 +163,16 @@ protected:
 	float WaveTimer = 0.f;
 	float CheckTimer = 0.f;
 	bool bEliteSent = false;
+	TWeakObjectPtr<AigruliaEnemy> EliteActor;
+	float TravelDelay = 1.5f;
+
+	void SendElite(const FVector& Near);
+
+	TWeakObjectPtr<AigruliaEnemy> Guard;
+	bool bBossPlaced = false;
+
+	/** Boss: страж, ворота, бос. true = бос загинув */
+	bool TickBoss();
 
 	void StartWave(int32 Players);
 	void OpenPortal();
@@ -127,5 +180,5 @@ protected:
 
 	/** Точка подалі від гравців */
 	FVector ChooseSpawnPoint() const;
-	void SpawnUnit(UigruliaEnemyData* Data, const FVector& Near);
+	AigruliaEnemy* SpawnUnit(UigruliaEnemyData* Data, const FVector& Near);
 };

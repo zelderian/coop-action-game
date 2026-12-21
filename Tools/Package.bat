@@ -9,7 +9,7 @@ set OUT=%~dp0..\Packaged
 call "%UE%\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun ^
   -project="%PROJECT%" -platform=Win64 -clientconfig=Development ^
   -build -cook -stage -pak -archive -archivedirectory="%OUT%" ^
-  -map=/Game/Maps/Lvl_Test+/Game/Maps/Lvl_FortressYard -utf8output
+  -map=/Game/Maps/Lvl_Test+/Game/Maps/Lvl_FortressYard+/Game/Maps/Lvl_CathedralHall+/Game/Maps/Lvl_Crypt+/Game/Maps/Lvl_ThroneHall -utf8output
 if errorlevel 1 (
   echo.
   echo ===== BUILD FAILED =====

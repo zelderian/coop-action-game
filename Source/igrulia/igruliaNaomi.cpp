@@ -4,6 +4,7 @@
 #include "igruliaBalance.h"
 #include "igruliaCharacter.h"
 #include "igruliaDamage.h"
+#include "igruliaDarkWave.h"
 #include "igruliaEnemyAnim.h"
 #include "igruliaFx.h"
 #include "igruliaPlayerState.h"
@@ -15,6 +16,7 @@
 #include "Engine/OverlapResult.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/ConstructorHelpers.h"
@@ -85,6 +87,19 @@ UigruliaNaomiComponent::UigruliaNaomiComponent()
 	Add(TEXT("Fire Pillar"), TEXT("DRRU"), EigruliaSpellKind::Pillar, igruliaTags::ElementFire(), EigruliaStatus::Burn, Fire, 35.f, 50.f, 260.f, 1800.f, 0.f, 0.7f, true);
 	Add(TEXT("Ice Storm"), TEXT("DDLU"), EigruliaSpellKind::Storm, igruliaTags::ElementFrost(), EigruliaStatus::Slow, Ice, 40.f, 4.f, 420.f, 1800.f, 0.f, 5.f, true);
 	Add(TEXT("Chain Lightning"), TEXT("RDLU"), EigruliaSpellKind::Chain, igruliaTags::ElementLightning(), EigruliaStatus::Shock, Spark, 35.f, 40.f, 450.f, 1600.f, 0.f, 0.f, true);
+
+	// Поглинуті в еліт: ліва рука, руна темряви
+	const FLinearColor Dark(0.45f, 0.08f, 1.f);
+	Add(TEXT("Dark Wave"), TEXT("LDRU"), EigruliaSpellKind::Wave, igruliaTags::DamagePhysical(), EigruliaStatus::None, Dark, 30.f, 40.f, 0.f, 1200.f, 0.f, 0.f, true);
+	Spells.Last().Needs = EigruliaAbsorb::DarkWave;
+	Add(TEXT("Shadow Veil"), TEXT("LUR"), EigruliaSpellKind::Veil, igruliaTags::DamagePhysical(), EigruliaStatus::None, Dark, 35.f, 0.f, 0.f, 2000.f, 0.f, 5.f, true);
+	Spells.Last().Needs = EigruliaAbsorb::Shadow;
+}
+
+bool UigruliaNaomiComponent::IsKnown(const FigruliaSpell& Spell) const
+{
+	const AigruliaPlayerState* Player = GetHero()->GetPlayerState<AigruliaPlayerState>();
+	return Player && Player->HasAbsorbed(Spell.Needs);
 }
 
 void UigruliaNaomiComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -175,6 +190,10 @@ void UigruliaNaomiComponent::AddRune(TCHAR Rune)
 	bool bPossible = false;
 	for (int32 i = 0; i < Spells.Num(); ++i)
 	{
+		if (!IsKnown(Spells[i]))
+		{
+			continue;
+		}
 		if (Spells[i].Runes == Typed)
 		{
 			const AigruliaPlayerState* Player = GetHero()->GetPlayerState<AigruliaPlayerState>();
@@ -228,7 +247,7 @@ void UigruliaNaomiComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 void UigruliaNaomiComponent::Server_Charge_Implementation(int32 Index)
 {
 	const AigruliaPlayerState* Player = GetHero()->GetPlayerState<AigruliaPlayerState>();
-	if (!Spells.IsValidIndex(Index) || !Player || !GetHero()->CanAct() || Player->GetHero() != EigruliaHero::Naomi
+	if (!Spells.IsValidIndex(Index) || !IsKnown(Spells[Index]) || !Player || !GetHero()->CanAct() || Player->GetHero() != EigruliaHero::Naomi
 		|| Player->GetAttributeSet()->GetMana() < Spells[Index].Mana)
 	{
 		Client_Rejected();
@@ -321,6 +340,14 @@ void UigruliaNaomiComponent::CastSpell(const FigruliaSpell& Spell, const FVector
 		CastChain(Spell, From, Direction, Damage);
 		break;
 
+	case EigruliaSpellKind::Wave:
+		AigruliaDarkWave::Launch(Hero, Damage, Spell.Range, true);
+		break;
+
+	case EigruliaSpellKind::Veil:
+		CastVeil(Spell, From, Direction);
+		break;
+
 	case EigruliaSpellKind::Pillar:
 	case EigruliaSpellKind::Storm:
 	{
@@ -363,6 +390,28 @@ void UigruliaNaomiComponent::CastSpark(const FigruliaSpell& Spell, const FVector
 	{
 		igruliaDamage::Hit(GetHero()->GetAbilitySystemComponent(), UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target), Damage, Spell.Element, Spell.Status);
 	}
+}
+
+void UigruliaNaomiComponent::CastVeil(const FigruliaSpell& Spell, const FVector& From, const FVector& Direction)
+{
+	AigruliaCharacter* Best = GetHero();
+	float BestDot = FMath::Cos(FMath::DegreesToRadians(30.f));
+	for (TActorIterator<AigruliaCharacter> It(GetWorld()); It; ++It)
+	{
+		const FVector To = It->GetActorLocation() - From;
+		if (*It != GetHero() && It->IsAlive() && To.Size() < Spell.Range && !HasWallBetween(GetWorld(), From, It->GetActorLocation())
+			&& FVector::DotProduct(Direction, To.GetSafeNormal()) > BestDot)
+		{
+			BestDot = FVector::DotProduct(Direction, To.GetSafeNormal());
+			Best = *It;
+		}
+	}
+	if (Best != GetHero())
+	{
+		AigruliaFx::Beam(GetWorld(), From, Best->GetActorLocation(), Spell.Color, 10.f);
+	}
+	AigruliaFx::Burst(GetWorld(), Best->GetActorLocation(), 110.f, Spell.Color, 0.35f);
+	Best->SetVeil(Spell.Duration);
 }
 
 void UigruliaNaomiComponent::CastChain(const FigruliaSpell& Spell, const FVector& From, const FVector& Direction, float Damage)

@@ -1,10 +1,18 @@
 #include "igruliaWaveDirector.h"
 #include "igrulia.h"
+#include "igruliaArena.h"
 #include "igruliaCharacter.h"
 #include "igruliaEnemy.h"
 #include "igruliaEnemyData.h"
 #include "igruliaFx.h"
+#include "igruliaLantern.h"
 #include "igruliaGameMode.h"
+#include "igruliaGameState.h"
+#include "igruliaPlayerState.h"
+#include "igruliaAttributeSet.h"
+#include "igruliaRun.h"
+#include "AbilitySystemComponent.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/GameStateBase.h"
@@ -24,17 +32,26 @@ void AigruliaWaveDirector::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AigruliaWaveDirector, HoldRadius);
+	DOREPLIFETIME(AigruliaWaveDirector, Goal);
+	DOREPLIFETIME(AigruliaWaveDirector, Lantern);
+	DOREPLIFETIME(AigruliaWaveDirector, NextMap);
 	DOREPLIFETIME(AigruliaWaveDirector, PortalLocation);
 	DOREPLIFETIME(AigruliaWaveDirector, State);
 	DOREPLIFETIME(AigruliaWaveDirector, Progress);
 	DOREPLIFETIME(AigruliaWaveDirector, Wave);
 	DOREPLIFETIME(AigruliaWaveDirector, bHeld);
+	DOREPLIFETIME(AigruliaWaveDirector, bGateOpen);
+	DOREPLIFETIME(AigruliaWaveDirector, GuardLocation);
 }
 
 void AigruliaWaveDirector::BeginPlay()
 {
 	Super::BeginPlay();
-	if (HasAuthority())
+	if (HasAuthority() && Goal == EigruliaGoal::Carry)
+	{
+		Lantern = GetWorld()->SpawnActor<AigruliaLantern>(ItemLocation, FRotator::ZeroRotator);
+	}
+	if (HasAuthority() && (Goal == EigruliaGoal::HoldPoint || Goal == EigruliaGoal::Carry))
 	{
 		// Межа точки видна весь час
 		FigruliaFxData Ring;
@@ -60,8 +77,17 @@ int32 AigruliaWaveDirector::CountAlive(const UigruliaEnemyData* Data) const
 void AigruliaWaveDirector::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (!HasAuthority() || State == EigruliaYardState::Cleared || !GetWorld()->GetGameState())
+	if (!HasAuthority() || !GetWorld()->GetGameState())
 	{
+		return;
+	}
+	if (State == EigruliaYardState::Cleared)
+	{
+		TravelDelay -= DeltaSeconds;
+		if (TravelDelay <= 0.f && HasNextMap())
+		{
+			GetWorld()->GetAuthGameMode<AigruliaGameMode>()->TravelTo(NextMap);
+		}
 		return;
 	}
 
@@ -78,7 +104,9 @@ void AigruliaWaveDirector::Tick(float DeltaSeconds)
 			AtPortal += FVector::Dist2D(Player->GetActorLocation(), PortalLocation) < 250.f;
 		}
 	}
-	bHeld = Inside > 0;
+	// Несуть: на точці не людина, а лампада
+	const bool bCarry = Goal == EigruliaGoal::Carry && Lantern;
+	bHeld = bCarry ? Lantern->GetCarrier() != nullptr : Inside > 0;
 
 	if (State == EigruliaYardState::Portal)
 	{
@@ -86,6 +114,23 @@ void AigruliaWaveDirector::Tick(float DeltaSeconds)
 		{
 			State = EigruliaYardState::Cleared;
 			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] YARD CLEARED"));
+			// Команда пішла: решта ворогів не добиває її на порозі
+			for (TActorIterator<AigruliaEnemy> It(GetWorld()); It; ++It)
+			{
+				It->Destroy();
+			}
+			if (AigruliaGameState* Run = GetWorld()->GetGameState<AigruliaGameState>())
+			{
+				Run->bRunWon = !HasNextMap();
+			}
+		}
+		return;
+	}
+	if (Goal == EigruliaGoal::Boss)
+	{
+		if (Players > 0 && TickBoss())
+		{
+			OpenPortal();
 		}
 		return;
 	}
@@ -97,10 +142,32 @@ void AigruliaWaveDirector::Tick(float DeltaSeconds)
 		}
 		State = EigruliaYardState::Holding;
 		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] yard hold STARTED"));
+		if (Goal == EigruliaGoal::KillElite)
+		{
+			SendElite(GetActorLocation());
+		}
 	}
 
 	// Шкала росте, поки на точці є хоч хтось. Вийшли всі, вона просто чекає
-	if (bHeld)
+	if (Goal == EigruliaGoal::KillElite)
+	{
+		const AigruliaEnemy* Elite = EliteActor.Get();
+		const UAbilitySystemComponent* ASC = Elite ? Elite->GetAbilitySystemComponent() : nullptr;
+		Progress = Elite && !Elite->IsDead() && ASC ? FMath::Min(1.f - ASC->GetNumericAttribute(UigruliaAttributeSet::GetHealthAttribute())
+			/ FMath::Max(ASC->GetNumericAttribute(UigruliaAttributeSet::GetMaxHealthAttribute()), 1.f), 0.99f) : 1.f;
+	}
+	else if (bCarry)
+	{
+		const float Left = FVector::Dist2D(Lantern->GetActorLocation(), GetActorLocation());
+		const float Whole = FMath::Max(FVector::Dist2D(ItemLocation, GetActorLocation()), 1.f);
+		Progress = Left < HoldRadius ? 1.f : FMath::Clamp(1.f - Left / Whole, 0.f, 0.99f);
+		if (Progress >= 1.f)
+		{
+			Lantern->Deliver(GetActorLocation());
+			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] lantern DELIVERED"));
+		}
+	}
+	else if (bHeld)
 	{
 		Progress = FMath::Min(Progress + DeltaSeconds / FMath::Max(HoldTime, 1.f), 1.f);
 	}
@@ -110,11 +177,9 @@ void AigruliaWaveDirector::Tick(float DeltaSeconds)
 		return;
 	}
 
-	if (!bEliteSent && Elite && Progress >= EliteProgress)
+	if (!bEliteSent && Elites.Num() > 0 && Progress >= EliteProgress)
 	{
-		bEliteSent = true;
-		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] yard ELITE enters"));
-		SpawnUnit(Elite, ChooseSpawnPoint());
+		SendElite(ChooseSpawnPoint());
 	}
 
 	WaveTimer -= DeltaSeconds;
@@ -129,6 +194,54 @@ void AigruliaWaveDirector::Tick(float DeltaSeconds)
 	}
 }
 
+bool AigruliaWaveDirector::TickBoss()
+{
+	AigruliaGameMode* GameMode = GetWorld()->GetAuthGameMode<AigruliaGameMode>();
+	if (!bBossPlaced)
+	{
+		// Стоять на місцях з самого початку, обличчям до входу
+		bBossPlaced = true;
+		const FRotator Facing = (GuardLocation - GetActorLocation()).Rotation();
+		if (GuardData)
+		{
+			Guard = GameMode->SpawnEnemy(GuardLocation + FVector(0.f, 0.f, 100.f), Facing, GuardData);
+		}
+		if (BossData)
+		{
+			EliteActor = GameMode->SpawnEnemy(GetActorLocation() + FVector(0.f, 0.f, 100.f), Facing, BossData);
+		}
+	}
+	if (!bGateOpen && (!Guard.IsValid() || Guard->IsDead()))
+	{
+		bGateOpen = true;
+		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] GATE opens"));
+		for (TActorIterator<AigruliaGate> It(GetWorld()); It; ++It)
+		{
+			It->Open();
+		}
+		// Перепочинок перед босом
+		for (TActorIterator<AigruliaCharacter> It(GetWorld()); It; ++It)
+		{
+			AigruliaPlayerState* Player = It->IsAlive() ? It->GetPlayerState<AigruliaPlayerState>() : nullptr;
+			if (Player)
+			{
+				Player->RestoreFullHealth();
+			}
+		}
+	}
+	const AigruliaEnemy* Boss = EliteActor.Get();
+	if (!Boss || Boss->IsDead())
+	{
+		Progress = 1.f;
+		return true;
+	}
+	if (State == EigruliaYardState::Waiting && Boss->IsAlerted())
+	{
+		State = EigruliaYardState::Holding;
+	}
+	return false;
+}
+
 FVector AigruliaWaveDirector::ChooseSpawnPoint() const
 {
 	if (SpawnPoints.IsEmpty())
@@ -136,6 +249,7 @@ FVector AigruliaWaveDirector::ChooseSpawnPoint() const
 		return GetActorLocation();
 	}
 	TArray<FVector> Far;
+	TMap<FVector, float> Distance;
 	for (const FVector& Point : SpawnPoints)
 	{
 		float Nearest = TNumericLimits<float>::Max();
@@ -149,7 +263,14 @@ FVector AigruliaWaveDirector::ChooseSpawnPoint() const
 		if (Nearest > 1200.f)
 		{
 			Far.Add(Point);
+			Distance.Add(Point, Nearest);
 		}
+	}
+	if (Goal == EigruliaGoal::Carry && Far.Num() > 3)
+	{
+		// Команда йде довгою картою: вороги виходять поруч з нею, а не з протилежного кінця
+		Far.Sort([&Distance](const FVector& A, const FVector& B) { return Distance[A] < Distance[B]; });
+		Far.SetNum(3);
 	}
 	const TArray<FVector>& From = Far.IsEmpty() ? SpawnPoints : Far;
 	return From[FMath::RandHelper(From.Num())];
@@ -190,13 +311,23 @@ void AigruliaWaveDirector::StartWave(int32 Players)
 	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] yard WAVE %d: %d enemies, alive %d"), Wave, Total, CountAlive());
 }
 
-void AigruliaWaveDirector::SpawnUnit(UigruliaEnemyData* Data, const FVector& Near)
+void AigruliaWaveDirector::SendElite(const FVector& Near)
+{
+	bEliteSent = true;
+	if (UigruliaEnemyData* Data = GetGameInstance()->GetSubsystem<UigruliaRunSubsystem>()->ChooseElite(Elites))
+	{
+		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] yard ELITE enters: %s"), *Data->GetName());
+		EliteActor = SpawnUnit(Data, Near);
+	}
+}
+
+AigruliaEnemy* AigruliaWaveDirector::SpawnUnit(UigruliaEnemyData* Data, const FVector& Near)
 {
 	AigruliaGameMode* GameMode = GetWorld()->GetAuthGameMode<AigruliaGameMode>();
 	const UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
 	if (!GameMode)
 	{
-		return;
+		return nullptr;
 	}
 	FVector Spot = Near + FVector(FMath::FRandRange(-220.f, 220.f), FMath::FRandRange(-220.f, 220.f), 0.f);
 	FNavLocation OnNav;
@@ -204,10 +335,12 @@ void AigruliaWaveDirector::SpawnUnit(UigruliaEnemyData* Data, const FVector& Nea
 	{
 		Spot = OnNav.Location;
 	}
-	if (AigruliaEnemy* Enemy = GameMode->SpawnEnemy(Spot + FVector(0.f, 0.f, 100.f), (GetActorLocation() - Spot).Rotation(), Data))
+	AigruliaEnemy* Enemy = GameMode->SpawnEnemy(Spot + FVector(0.f, 0.f, 100.f), (GetActorLocation() - Spot).Rotation(), Data);
+	if (Enemy)
 	{
 		Enemy->SetAlerted(); // хвиля одразу йде в бій
 	}
+	return Enemy;
 }
 
 void AigruliaWaveDirector::OpenPortal()

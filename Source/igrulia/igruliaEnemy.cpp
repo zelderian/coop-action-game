@@ -30,6 +30,11 @@
 #include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
 #include "DrawDebugHelpers.h"
+#include "igruliaFx.h"
+#include "igruliaLantern.h"
+#include "igruliaBalance.h"
+#include "Kismet/GameplayStatics.h"
+#include "EngineUtils.h"
 
 namespace
 {
@@ -43,6 +48,8 @@ namespace
 	const FLinearColor RitualColor(0.6f, 0.1f, 1.f);
 	const FLinearColor StunColor(0.6f, 0.6f, 0.65f);
 	const FLinearColor AimColor(1.f, 0.05f, 0.02f);
+	const FLinearColor EyeColor(2.5f, 0.4f, 6.f);
+	constexpr float LungeTime = 0.28f;
 }
 
 AigruliaEnemy::AigruliaEnemy(const FObjectInitializer& ObjectInitializer)
@@ -134,8 +141,23 @@ AigruliaEnemy::AigruliaEnemy(const FObjectInitializer& ObjectInitializer)
 		CoreMesh->SetStaticMesh(SphereMesh.Object);
 	}
 
+	const auto MakePart = [this](const TCHAR* Name, UStaticMesh* Shape)
+	{
+		UStaticMeshComponent* Part = CreateDefaultSubobject<UStaticMeshComponent>(Name);
+		Part->SetupAttachment(GetMesh());
+		Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Part->SetCastShadow(false);
+		Part->SetVisibility(false);
+		Part->SetStaticMesh(Shape);
+		return Part;
+	};
+	EyeLeft = MakePart(TEXT("EyeLeft"), SphereMesh.Object);
+	EyeRight = MakePart(TEXT("EyeRight"), SphereMesh.Object);
+	OffhandMesh = MakePart(TEXT("OffhandMesh"), CubeMesh.Object);
+
 	if (FlatMaterial.Succeeded())
 	{
+		OffhandMesh->SetMaterial(0, FlatMaterial.Object);
 		BodyMesh->SetMaterial(0, FlatMaterial.Object);
 		SwordMesh->SetMaterial(0, FlatMaterial.Object);
 		CoreMesh->SetMaterial(0, FlatMaterial.Object);
@@ -204,6 +226,11 @@ void AigruliaEnemy::BeginPlay()
 			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] elite %s, affix %s"), *GetName(), igruliaAffix::GetName(Affix));
 			UpdateVisuals();
 		}
+		if (IsShadow())
+		{
+			CooldownRemaining = 1.5f; // спершу гравець бачить, хто прийшов
+		}
+		Home = GetActorLocation();
 		const float MaxHealth = GetData()->MaxHealth;
 		AbilitySystemComponent->AddLooseGameplayTag(igruliaTags::TeamEnemy());
 		AbilitySystemComponent->SetNumericAttributeBase(UigruliaAttributeSet::GetMaxHealthAttribute(), MaxHealth);
@@ -288,9 +315,15 @@ void AigruliaEnemy::Tick(float DeltaSeconds)
 
 	case EigruliaAttackPhase::Windup:
 		// Напрямок хвилі видно на підлозі, і в останню мить він уже не міняється
-		if (!GetAttack(AttackIndex).bWave || PhaseTimeRemaining > 0.45f)
+		if ((!GetAttack(AttackIndex).bWave && GetAttack(AttackIndex).Lunge <= 0.f) || PhaseTimeRemaining > 0.45f)
 		{
 			FaceTarget(DeltaSeconds);
+		}
+		// Асасин у серії крокує за ціллю
+		if (IsShadow() && Target && FVector::Dist2D(Target->GetActorLocation(), GetActorLocation()) > 120.f)
+		{
+			GetCharacterMovement()->MaxWalkSpeed = GetData()->CircleSpeed;
+			AddMovementInput(GetActorForwardVector());
 		}
 		if (PhaseTimeRemaining <= 0.f)
 		{
@@ -306,15 +339,35 @@ void AigruliaEnemy::Tick(float DeltaSeconds)
 			}
 			else
 			{
-				DoStrike();
-				SetAttackPhase(EigruliaAttackPhase::Strike, 0.25f);
+				bLungeHit = GetAttack(AttackIndex).Lunge <= 0.f;
+				if (bLungeHit)
+				{
+					DoStrike();
+				}
+				SetAttackPhase(EigruliaAttackPhase::Strike, !bLungeHit ? LungeTime : GetData()->ComboHits > 1 ? 0.18f : 0.25f);
 			}
 		}
 		break;
 
 	case EigruliaAttackPhase::Strike:
+		if (!bLungeHit)
+		{
+			// Випад: летить, поки не вперся в когось, і б'є там, де зупинився
+			const FVector Step = GetActorForwardVector() * GetAttack(AttackIndex).Lunge * FMath::Min(DeltaSeconds, 0.05f) / LungeTime;
+			const UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+			FNavLocation OnNav;
+			if (!Nav || Nav->ProjectPointToNavigation(GetNavAgentLocation() + Step, OnNav, FVector(60.f, 60.f, 120.f)))
+			{
+				AddActorWorldOffset(Step, true);
+			}
+		}
 		if (PhaseTimeRemaining <= 0.f)
 		{
+			if (!bLungeHit)
+			{
+				bLungeHit = true;
+				DoStrike();
+			}
 			const FigruliaEnemyAttack Attack = GetAttack(AttackIndex);
 			if (Attack.bWave && !bSecondStrike && AttributeSet->GetHealth() <= AttributeSet->GetMaxHealth() * GetData()->EnragedHealth)
 			{
@@ -322,7 +375,22 @@ void AigruliaEnemy::Tick(float DeltaSeconds)
 				bSecondStrike = true;
 				SetAttackPhase(EigruliaAttackPhase::Windup, 0.85f);
 			}
+			else if (AttackIndex == 0 && ComboStep + 1 < GetData()->ComboHits)
+			{
+				++ComboStep;
+				SetAttackPhase(EigruliaAttackPhase::Windup, GetData()->SecondWindupTime);
+			}
+			else if (IsShadow())
+			{
+				ResetAction(GetData()->AttackCooldown);
+				LeapBack();
+			}
 			else if (bSecondStrike && !Attack.bWave)
+			{
+				bAttackOrdered = false;
+				SetAttackPhase(EigruliaAttackPhase::Recover, GetData()->DoubleStrikeRecovery);
+			}
+			else if (AttackIndex == 0 && GetData()->ComboHits > 1)
 			{
 				bAttackOrdered = false;
 				SetAttackPhase(EigruliaAttackPhase::Recover, GetData()->DoubleStrikeRecovery);
@@ -346,6 +414,30 @@ void AigruliaEnemy::Tick(float DeltaSeconds)
 
 	case EigruliaAttackPhase::Ritual:
 		TickRitual();
+		break;
+
+	case EigruliaAttackPhase::Special:
+		if (PhaseTimeRemaining <= 0.f)
+		{
+			EndSpecial();
+		}
+		break;
+
+	case EigruliaAttackPhase::Vanish:
+		if (PhaseTimeRemaining <= 0.f)
+		{
+			Emerge();
+		}
+		break;
+
+	case EigruliaAttackPhase::Emerge:
+		FaceTarget(DeltaSeconds);
+		if (PhaseTimeRemaining <= 0.f)
+		{
+			SetAttackPhase(EigruliaAttackPhase::Idle, 0.f);
+			OrderAttack(0.f, false);
+			ApproachTimeRemaining = 1.5f; // втік від засідки: не женеться, а ховається знову
+		}
 		break;
 
 	case EigruliaAttackPhase::Stunned:
@@ -375,7 +467,7 @@ void AigruliaEnemy::TickApproach(float DeltaSeconds)
 
 	// Ціль втекла або недосяжна: віддаємо дозвіл іншому
 	ApproachTimeRemaining -= DeltaSeconds;
-	if (!Target || ApproachTimeRemaining <= 0.f)
+	if (!Target || ApproachTimeRemaining <= 0.f || !IsInLeash(GetActorLocation()))
 	{
 		ResetAction(0.5f);
 		return;
@@ -389,6 +481,17 @@ void AigruliaEnemy::TickApproach(float DeltaSeconds)
 		AttackIndex = static_cast<uint8>(Chosen);
 		AttackReadyTime.Add(Chosen, GetWorld()->GetTimeSeconds() + GetAttack(Chosen).Cooldown);
 		SetAttackPhase(EigruliaAttackPhase::Windup, GetAttack(Chosen).WindupTime * (bFeint ? 0.6f : 1.f));
+		if (GetAttack(Chosen).bSlam)
+		{
+			// Коло на підлозі: звідси треба вийти
+			FigruliaFxData Ring;
+			Ring.Shape = EigruliaFxShape::Ring;
+			Ring.Size = GetAttack(Chosen).Reach;
+			Ring.Color = FLinearColor(1.f, 0.15f, 0.02f);
+			Ring.Life = PhaseDuration;
+			Ring.bSteady = true;
+			SlamRing = AigruliaFx::Spawn(GetWorld(), GetNavAgentLocation() + FVector(0.f, 0.f, 4.f), Ring);
+		}
 		return;
 	}
 
@@ -408,7 +511,8 @@ void AigruliaEnemy::TickApproach(float DeltaSeconds)
 
 bool AigruliaEnemy::IsAttacking() const
 {
-	return bAttackOrdered || AttackPhase == EigruliaAttackPhase::Windup || AttackPhase == EigruliaAttackPhase::Strike;
+	return bAttackOrdered || AttackPhase == EigruliaAttackPhase::Windup || AttackPhase == EigruliaAttackPhase::Strike
+		|| AttackPhase == EigruliaAttackPhase::Vanish || AttackPhase == EigruliaAttackPhase::Emerge;
 }
 
 void AigruliaEnemy::OrderIdle()
@@ -444,6 +548,7 @@ void AigruliaEnemy::OrderAttack(float Delay, bool bInFeint)
 		SetAttackPhase(EigruliaAttackPhase::Idle, 0.f);
 	}
 	bAttackOrdered = true;
+	ComboStep = 0;
 	bFeint = bInFeint;
 	bSecondStrike = false;
 	AttackDelay = Delay;
@@ -519,6 +624,10 @@ void AigruliaEnemy::MoveTo(const FVector& Location, float Speed)
 
 void AigruliaEnemy::SetAttackPhase(EigruliaAttackPhase NewPhase, float Duration)
 {
+	if (SlamRing.IsValid() && NewPhase != EigruliaAttackPhase::Windup)
+	{
+		SlamRing->Destroy(); // замах збито або удар уже пішов
+	}
 	AttackPhase = NewPhase;
 	PhaseTimeRemaining = Duration;
 	PhaseDuration = Duration;
@@ -563,7 +672,7 @@ int32 AigruliaEnemy::ChooseAttack(float Distance) const
 	for (int32 i = 0; i <= GetData()->ExtraAttacks.Num(); ++i)
 	{
 		const FigruliaEnemyAttack Attack = GetAttack(i);
-		if (Distance <= Attack.Reach * 0.85f && Distance >= Attack.MinDistance && GetWorld()->GetTimeSeconds() >= AttackReadyTime.FindRef(i))
+		if (IsAttackAllowed(Attack) && Distance <= (Attack.Reach + Attack.Lunge) * 0.85f && Distance >= Attack.MinDistance && GetWorld()->GetTimeSeconds() >= AttackReadyTime.FindRef(i))
 		{
 			if (Attack.bWave)
 			{
@@ -619,6 +728,113 @@ void AigruliaEnemy::TickRitual()
 	}
 }
 
+bool AigruliaEnemy::IsShadow() const
+{
+	return GetData()->bShadow;
+}
+
+void AigruliaEnemy::BeginVanish()
+{
+	StopMoving();
+	GetCharacterMovement()->StopMovementImmediately();
+	AigruliaFx::Burst(GetWorld(), GetActorLocation(), 130.f, CoreColor, 0.5f);
+	SetAttackPhase(EigruliaAttackPhase::Vanish, GetData()->VanishTime);
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s VANISHES"), *GetName());
+}
+
+void AigruliaEnemy::Emerge()
+{
+	const UigruliaSquadSubsystem* Squads = GetWorld()->GetSubsystem<UigruliaSquadSubsystem>();
+	if (AigruliaCharacter* Lonely = Squads ? Squads->FindLoneliestPlayer() : nullptr)
+	{
+		Target = Lonely;
+	}
+	if (!Target)
+	{
+		ResetAction(1.f);
+		return;
+	}
+
+	// За спиною, а якщо там стіна чи прірва, то збоку
+	const UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+	const FVector Center = Target->GetActorLocation();
+	const FVector Feet = Target->GetNavAgentLocation();
+	const float Back = Target->GetBaseAimRotation().Yaw + 180.f;
+	const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	for (const float Turn : { 0.f, 25.f, -25.f, 50.f, -50.f, 80.f, -80.f })
+	{
+		FNavLocation Spot;
+		const FVector Wanted = Feet + FRotator(0.f, Back + Turn, 0.f).Vector() * GetData()->EmergeDistance;
+		if (!Nav || !Nav->ProjectPointToNavigation(Wanted, Spot, FVector(50.f, 50.f, 120.f)))
+		{
+			continue;
+		}
+		const FVector Place = Spot.Location + FVector(0.f, 0.f, HalfHeight + 3.f);
+		if (!GetWorld()->LineTraceTestByObjectType(Center, Place, FCollisionObjectQueryParams(ECC_WorldStatic))
+			&& TeleportTo(Place, FRotator(0.f, (Center - Place).Rotation().Yaw, 0.f)))
+		{
+			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s EMERGES behind %s, angle %.0f"), *GetName(), *Target->GetName(), Turn);
+			SetAttackPhase(EigruliaAttackPhase::Emerge, GetData()->EmergeTime);
+			return;
+		}
+	}
+
+	// Гравець у повітрі або в кутку: чекає в тіні далі, але не вічно
+	if (PhaseTimeRemaining > -3.f)
+	{
+		return;
+	}
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s found no way behind %s"), *GetName(), *Target->GetName());
+	ResetAction(1.f);
+}
+
+void AigruliaEnemy::LeapBack()
+{
+	const UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+	if (!Nav || !Target || GetCharacterMovement()->IsFalling())
+	{
+		return;
+	}
+	const FVector Feet = GetNavAgentLocation();
+	const float Away = (Feet - Target->GetNavAgentLocation()).Rotation().Yaw;
+	for (const float Turn : { 0.f, 35.f, -35.f, 70.f, -70.f, 110.f, -110.f })
+	{
+		FNavLocation Spot;
+		if (Nav->ProjectPointToNavigation(Feet + FRotator(0.f, Away + Turn, 0.f).Vector() * 600.f, Spot, FVector(80.f, 80.f, 150.f))
+			&& !GetWorld()->LineTraceTestByObjectType(GetActorLocation(), Spot.Location + FVector(0.f, 0.f, 100.f), FCollisionObjectQueryParams(ECC_WorldStatic)))
+		{
+			LeapTo(Spot.Location, nullptr);
+			return;
+		}
+	}
+}
+
+void AigruliaEnemy::UpdateShadow()
+{
+	if (!IsShadow())
+	{
+		return;
+	}
+	const bool bInShadow = Life == EigruliaEnemyLife::Active && IsVanished();
+	GetMesh()->SetHiddenInGame(bInShadow, true);
+	BodyMesh->SetHiddenInGame(bInShadow);
+	SwordPivot->SetHiddenInGame(bInShadow, true);
+	if (!bLeaping)
+	{
+		// У тіні крізь нього проходять і удари, і гравці
+		GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, bInShadow ? ECR_Ignore : ECR_Block);
+		GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_WorldDynamic, bInShadow ? ECR_Ignore : ECR_Block);
+	}
+
+	if (AttackPhase == EigruliaAttackPhase::Emerge && LastSeenPhase != AttackPhase && GetNetMode() != NM_DedicatedServer && GetData()->EmergeSound)
+	{
+		// Жертва чує голосніше за інших
+		const bool bMine = Target && Target->IsLocallyControlled();
+		UGameplayStatics::PlaySoundAtLocation(this, GetData()->EmergeSound, GetActorLocation(), bMine ? 1.f : 0.35f);
+	}
+	LastSeenPhase = AttackPhase;
+}
+
 bool AigruliaEnemy::HasShield() const
 {
 	return GetData()->bHasShield;
@@ -651,20 +867,60 @@ void AigruliaEnemy::Stun(float Duration)
 	SetAttackPhase(EigruliaAttackPhase::Stunned, Duration);
 }
 
+void AigruliaEnemy::HandleParried()
+{
+	Stun(UigruliaBalance::Get().ParryStun);
+}
+
+void AigruliaEnemy::ForceStun(float Duration)
+{
+	if (CanFight() && !bLeaping)
+	{
+		StopMoving();
+		ResetAction(0.f);
+		SetAttackPhase(EigruliaAttackPhase::Stunned, Duration);
+	}
+}
+
+bool AigruliaEnemy::IsInLeash(const FVector& Location) const
+{
+	return GetData()->LeashRadius <= 0.f || FVector::Dist2D(Location, Home) < GetData()->LeashRadius;
+}
+
+bool AigruliaEnemy::IsAttackAllowed(const FigruliaEnemyAttack& Attack) const
+{
+	return true;
+}
+
+void AigruliaEnemy::EndSpecial()
+{
+	ResetAction(0.5f);
+}
+
 float AigruliaEnemy::GetIncomingDamageScale(const FGameplayTagContainer& Types, const UAbilitySystemComponent* Attacker)
 {
 	if (AigruliaPlayerState* Player = Attacker ? Cast<AigruliaPlayerState>(Attacker->GetOwnerActor()) : nullptr)
 	{
 		LastAttacker = Player;
 	}
+	bLastHitFromStatus = Types.HasTag(igruliaTags::DamageStatus());
+
 	// Відкрите ядро гасне від будь-якої шкоди
 	if (Life != EigruliaEnemyLife::Active)
 	{
 		return 1.f;
 	}
+	if (IsVanished())
+	{
+		return 0.f;
+	}
 
 	float Scale = GetData()->GetDamageMultiplier(Types) * Status->GetDamageTakenScale();
 	const AActor* Source = Attacker ? Attacker->GetAvatarActor() : nullptr;
+	if (Source && Source != this && !IsInLeash(Source->GetActorLocation()))
+	{
+		return 0.f; // звідти, куди він не піде, його не вбити
+	}
 	if (Source && Source != this && IsShieldUp() && !Types.HasTag(igruliaTags::DamageStatus()))
 	{
 		const FVector ToSource = (Source->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
@@ -690,11 +946,20 @@ void AigruliaEnemy::Multicast_ShieldBlocked_Implementation()
 
 void AigruliaEnemy::DoStrike()
 {
-	const FigruliaEnemyAttack Attack = GetAttack(AttackIndex);
+	FigruliaEnemyAttack Attack = GetAttack(AttackIndex);
+	if (AttackIndex == 0 && ComboStep + 1 < GetData()->ComboHits)
+	{
+		Attack.Damage *= GetData()->ComboDamageScale; // останній удар серії найсильніший
+	}
 	if (Attack.bWave)
 	{
 		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s DARK WAVE%s"), *GetName(), bSecondStrike ? TEXT(" (second, wide)") : TEXT(""));
 		AigruliaDarkWave::Launch(this, Attack.Damage, Attack.Reach, bSecondStrike);
+		return;
+	}
+	if (Attack.bSlam)
+	{
+		DoSlam(Attack);
 		return;
 	}
 	const FVector Start = GetActorLocation() + GetActorForwardVector() * 40.f;
@@ -736,6 +1001,40 @@ void AigruliaEnemy::DoStrike()
 			}
 		}
 	}
+}
+
+void AigruliaEnemy::DoSlam(const FigruliaEnemyAttack& Attack)
+{
+	const FVector Feet = GetNavAgentLocation();
+	FigruliaFxData Ring;
+	Ring.Shape = EigruliaFxShape::Ring;
+	Ring.Size = Attack.Reach;
+	Ring.Color = FLinearColor(2.f, 0.5f, 0.1f);
+	AigruliaFx::Spawn(GetWorld(), Feet + FVector(0.f, 0.f, 6.f), Ring);
+
+	int32 Hits = 0;
+	for (TActorIterator<AigruliaCharacter> It(GetWorld()); It; ++It)
+	{
+		AigruliaCharacter* Player = *It;
+		// Хто в повітрі, того хвиля по землі не дістає
+		if (FVector::Dist2D(Player->GetActorLocation(), Feet) > Attack.Reach || FMath::Abs(Player->GetNavAgentLocation().Z - Feet.Z) > 90.f
+			|| GetWorld()->LineTraceTestByObjectType(GetActorLocation(), Player->GetActorLocation(), FCollisionObjectQueryParams(ECC_WorldStatic)))
+		{
+			continue;
+		}
+		if (igruliaDamage::Hit(AbilitySystemComponent, Player->GetAbilitySystemComponent(), Attack.Damage, igruliaTags::DamagePhysical()))
+		{
+			++Hits;
+			const FVector Away = (Player->GetActorLocation() - Feet).GetSafeNormal2D();
+			Player->LaunchCharacter(Away * Attack.Knockback + FVector(0.f, 0.f, 220.f), true, true);
+			AigruliaLantern* Lantern = Player->IsCarrying() ? AigruliaLantern::Find(GetWorld()) : nullptr;
+			if (Lantern)
+			{
+				Lantern->Drop();
+			}
+		}
+	}
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s SLAM hits %d"), *GetName(), Hits);
 }
 
 void AigruliaEnemy::OrderShoot(float Delay)
@@ -799,6 +1098,18 @@ void AigruliaEnemy::UpdateAimLine()
 		AimLine->SetWorldLocationAndRotation(GetActorLocation() + GetActorForwardVector() * (Length * 0.5f) - FVector(0.f, 0.f, 94.f),
 			FRotator(0.f, GetActorRotation().Yaw, 0.f));
 		AimLine->SetWorldScale3D(FVector(Length / 100.f, AigruliaDarkWave::GetWidth(bSecondStrike) / 100.f, 0.02f));
+		return;
+	}
+
+	// Випад: доріжка, якою він пролетить
+	if (Life == EigruliaEnemyLife::Active && AttackPhase == EigruliaAttackPhase::Windup && GetAttack(AttackIndex).Lunge > 0.f)
+	{
+		const float Length = GetAttack(AttackIndex).Lunge + GetAttack(AttackIndex).Reach;
+		AimMaterial->SetVectorParameterValue(ColorParam, WindupColor);
+		AimLine->SetVisibility(true);
+		AimLine->SetWorldLocationAndRotation(GetActorLocation() + GetActorForwardVector() * (Length * 0.5f) - FVector(0.f, 0.f, 94.f),
+			FRotator(0.f, GetActorRotation().Yaw, 0.f));
+		AimLine->SetWorldScale3D(FVector(Length / 100.f, GetAttack(AttackIndex).Radius / 50.f, 0.02f));
 		return;
 	}
 
@@ -909,6 +1220,11 @@ void AigruliaEnemy::OnHealthChanged(const FOnAttributeChangeData& Data)
 			RitualCooldownRemaining = GetData()->RitualCooldown;
 			SetAttackPhase(EigruliaAttackPhase::Stunned, GetData()->StunTime);
 		}
+		else if (Data.NewValue < Data.OldValue && AttackPhase == EigruliaAttackPhase::Emerge && !bLastHitFromStatus)
+		{
+			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s CAUGHT while emerging, stunned"), *GetName());
+			SetAttackPhase(EigruliaAttackPhase::Stunned, GetData()->StunTime);
+		}
 		return;
 	}
 	// Перше падіння: збереться сам. Далі ядро лежить, лише якщо поруч є праведник, який ще може підняти
@@ -948,6 +1264,13 @@ void AigruliaEnemy::TickBroken(float DeltaSeconds)
 	{
 		AbilitySystemComponent->SetNumericAttributeBase(UigruliaAttributeSet::GetHealthAttribute(), 1.f);
 		bCoreVulnerable = true;
+	}
+	// Світло лампади випалює темряву: ядро гасне саме
+	if (bCoreVulnerable && BrokenTime >= UigruliaBalance::Get().LanternCoreTime && AigruliaLantern::IsLit(GetWorld(), GetActorLocation()))
+	{
+		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s core BURNS in the light"), *GetName());
+		Die();
+		return;
 	}
 	if (bFinalCore)
 	{
@@ -1100,6 +1423,12 @@ void AigruliaEnemy::ApplyModel()
 			WeaponPart->SetRelativeTransform(FTransform(FRotator(0.f, 0.f, 0.f), FVector(0.f, 0.f, Length * 55.f + 6.f), FVector(0.2f)));
 			Paint(WeaponPart, CoreColor);
 			break;
+		case EigruliaWeaponStyle::Daggers:
+			SwordMesh->SetStaticMesh(Cube);
+			SwordMesh->SetRelativeTransform(FTransform(FRotator(0.f, 0.f, 0.f), FVector(0.f, 0.f, Length * 50.f - 8.f), FVector(0.07f, 0.02f, Length)));
+			Paint(SwordMesh, Steel);
+			WeaponPart->SetVisibility(false);
+			break;
 		default:
 			SwordMesh->SetStaticMesh(Cube);
 			SwordMesh->SetRelativeTransform(FTransform(FRotator(0.f, 0.f, 0.f), FVector(0.f, 0.f, Length * 50.f - 12.f), FVector(0.09f, 0.025f, Length)));
@@ -1111,9 +1440,40 @@ void AigruliaEnemy::ApplyModel()
 		}
 	}
 
+	// ----- Асасин: другий кинджал і очі -----
+	OffhandMesh->SetVisibility(Look->WeaponStyle == EigruliaWeaponStyle::Daggers);
+	if (Look->WeaponStyle == EigruliaWeaponStyle::Daggers)
+	{
+		const FTransform Blade(FRotator::ZeroRotator, FVector(0.f, 0.f, Length * 50.f - 8.f), FVector(0.07f, 0.02f, Length));
+		OffhandMesh->SetStaticMesh(Look->WeaponMesh ? Look->WeaponMesh.Get() : Cube);
+		OffhandMesh->AttachToComponent(Model, FAttachmentTransformRules::KeepRelativeTransform, TEXT("hand_l"));
+		OffhandMesh->SetRelativeTransform((Look->WeaponMesh ? Look->WeaponOffset : Blade) * UigruliaEnemyAnim::GetGripFrame(Model, false));
+		if (!Look->WeaponMesh)
+		{
+			Paint(OffhandMesh, Steel);
+		}
+	}
+
 	// ----- Шолом: зсув заданий у зручних осях, а кістка голови має свої -----
 	const FReferenceSkeleton& Skeleton = Model->GetSkeletalMeshAsset()->GetRefSkeleton();
 	const int32 Head = Skeleton.FindBoneIndex(TEXT("head"));
+	if (Look->bShadow && Look->GlowMaterial && Head != INDEX_NONE)
+	{
+		const FTransform Bone = FAnimationRuntime::GetComponentSpaceTransformRefPose(Skeleton, Head);
+		const FTransform Upright(FRotator(0.f, 90.f, 0.f), Bone.GetLocation());
+		for (UStaticMeshComponent* Eye : { EyeLeft.Get(), EyeRight.Get() })
+		{
+			const FTransform Offset(FRotator::ZeroRotator, Look->EyeOffset * FVector(1.f, Eye == EyeLeft ? -1.f : 1.f, 1.f), FVector(0.05f, 0.07f, 0.035f));
+			Eye->AttachToComponent(Model, FAttachmentTransformRules::KeepRelativeTransform, TEXT("head"));
+			Eye->SetRelativeTransform((Offset * Upright).GetRelativeTransform(Bone));
+			Eye->SetMaterial(0, Look->GlowMaterial);
+			if (UMaterialInstanceDynamic* Light = Eye->CreateDynamicMaterialInstance(0))
+			{
+				Light->SetVectorParameterValue(TEXT("Color"), EyeColor);
+			}
+			Eye->SetVisibility(true);
+		}
+	}
 	HeadPart->SetVisibility(Look->HeadMesh && Head != INDEX_NONE);
 	if (Look->HeadMesh && Head != INDEX_NONE)
 	{
@@ -1192,9 +1552,16 @@ void AigruliaEnemy::OnRep_AttackPhase()
 	UpdateVisuals();
 }
 
+FLinearColor AigruliaEnemy::GetRestColor() const
+{
+	// Еліта світиться кольором свого афікса
+	return IsElite() ? igruliaAffix::GetColor(Affix) * 0.7f : GetData()->BodyColor;
+}
+
 void AigruliaEnemy::UpdateVisuals()
 {
 	const UigruliaEnemyData* Look = GetData();
+	UpdateShadow();
 	FLinearColor Color = Look->BodyColor;
 	FRotator SwordRotation(-20.f, 0.f, 0.f);
 	const bool bActive = Life == EigruliaEnemyLife::Active;
@@ -1220,20 +1587,20 @@ void AigruliaEnemy::UpdateVisuals()
 			Color = RecoverColor;
 			SwordRotation = FRotator(-130.f, 0.f, 0.f);
 			break;
+		case EigruliaAttackPhase::Special:
 		case EigruliaAttackPhase::Ritual:
 			Color = RitualColor;
 			SwordRotation = FRotator(0.f, 0.f, 0.f);
+			break;
+		case EigruliaAttackPhase::Emerge:
+			Color = RitualColor;
 			break;
 		case EigruliaAttackPhase::Stunned:
 			Color = StunColor;
 			SwordRotation = FRotator(-130.f, 0.f, 0.f);
 			break;
 		default:
-			// Еліта світиться кольором свого афікса
-			if (IsElite())
-			{
-				Color = igruliaAffix::GetColor(Affix) * 0.7f;
-			}
+			Color = GetRestColor();
 			break;
 		}
 	}

@@ -32,7 +32,10 @@ enum class EigruliaAttackPhase : uint8
 	Strike,		// удар
 	Recover,	// відкритий після подвійного удару
 	Ritual,		// праведник піднімає полеглого: будь-яка шкода перериває
-	Stunned		// праведника збили під час ритуалу
+	Stunned,	// збитий: праведник під час ритуалу, асасин у мить появи
+	Vanish,		// асасин розчинився в тіні: не видно і не влучити
+	Emerge,		// асасин виходить за спиною: видно очі, удар зараз збиває його
+	Special		// особлива дія боса: стоїть і робить її до кінця
 };
 
 UENUM()
@@ -80,12 +83,19 @@ public:
 	/** Сервер: збити дію й оглушити (шок, замороження) */
 	void Stun(float Duration);
 
+	/** Сервер: Каэль відбив його удар */
+	virtual void HandleParried();
+
+	/** Чи достає сюди ворог, прив'язаний до свого місця */
+	bool IsInLeash(const FVector& Location) const;
+	FVector GetHome() const { return Home; }
+
 	// ----- Для координатора загону (тільки сервер) -----
 
 	bool CanFight() const { return Life == EigruliaEnemyLife::Active; }
 	bool IsAlerted() const { return bAlerted; }
 	void SetAlerted() { bAlerted = true; }
-	bool IsCooldownReady() const { return CooldownRemaining <= 0.f; }
+	bool IsCooldownReady(float Extra = 0.f) const { return CooldownRemaining <= -Extra; }
 
 	/** Отримав наказ бити і ще не закінчив */
 	bool IsAttacking() const;
@@ -109,6 +119,14 @@ public:
 	bool HasShield() const;
 	bool IsLeaping() const { return bLeaping; }
 
+	// ----- Тіньовий асасин -----
+
+	bool IsShadow() const;
+	bool IsVanished() const { return AttackPhase == EigruliaAttackPhase::Vanish; }
+
+	/** Зникнути, щоб вийти за спиною найсамотнішого гравця */
+	void BeginVanish();
+
 	// ----- Праведник -----
 
 	bool IsPriest() const;
@@ -127,7 +145,7 @@ public:
 	void LeapTo(const FVector& Dest, UBaseGeneratedNavLinksProxy* Link);
 
 	/** Множник шкоди з урахуванням типу і щита */
-	float GetIncomingDamageScale(const FGameplayTagContainer& Types, const UAbilitySystemComponent* Attacker);
+	virtual float GetIncomingDamageScale(const FGameplayTagContainer& Types, const UAbilitySystemComponent* Attacker);
 
 protected:
 	virtual void BeginPlay() override;
@@ -165,6 +183,17 @@ protected:
 	/** Лінія прицілу лучника: видно, в кого він цілиться */
 	UPROPERTY(VisibleAnywhere, Category = "Visual")
 	TObjectPtr<UStaticMeshComponent> AimLine;
+
+	/** Очі асасина: видно ще до того, як з'явиться він сам */
+	UPROPERTY(VisibleAnywhere, Category = "Visual")
+	TObjectPtr<UStaticMeshComponent> EyeLeft;
+
+	UPROPERTY(VisibleAnywhere, Category = "Visual")
+	TObjectPtr<UStaticMeshComponent> EyeRight;
+
+	/** Другий кинджал */
+	UPROPERTY(VisibleAnywhere, Category = "Visual")
+	TObjectPtr<UStaticMeshComponent> OffhandMesh;
 
 	/** Гарда меча, лезо алебарди, друге плече лука або куля на посоху */
 	UPROPERTY(VisibleAnywhere, Category = "Visual")
@@ -231,7 +260,10 @@ protected:
 	void OnRep_AttackPhase();
 
 	/** Вигляд під поточний стан (на всіх машинах) */
-	void UpdateVisuals();
+	virtual void UpdateVisuals();
+
+	/** Світіння, коли нічого не робить. Колір тіла = без світіння */
+	virtual FLinearColor GetRestColor() const;
 
 	/** Яка атака йде зараз: 0 = основна, далі ExtraAttacks */
 	UPROPERTY(Replicated)
@@ -255,8 +287,17 @@ protected:
 	TObjectPtr<UMaterialInstanceDynamic> AimMaterial;
 
 	float ShieldFlash = 0.f;
+	EigruliaAttackPhase LastSeenPhase = EigruliaAttackPhase::Idle;
+
+	/** Сховати або показати все тіло, прибрати зіткнення, поки асасин у тіні */
+	void UpdateShadow();
 
 	// ----- Сервер -----
+
+	/** Де з'явився: місце, до якого прив'язаний */
+	FVector Home = FVector::ZeroVector;
+	bool bLungeHit = true;
+	TWeakObjectPtr<AActor> SlamRing;
 
 	bool bAlerted = false;
 	bool bAttackOrdered = false;
@@ -264,6 +305,12 @@ protected:
 	/** Клієнтам потрібен для телеграфу другої хвилі */
 	UPROPERTY(Replicated)
 	bool bSecondStrike = false;
+
+	/** Який удар серії йде зараз */
+	int32 ComboStep = 0;
+
+	/** Остання шкода була від стану (горіння), а не від удару */
+	bool bLastHitFromStatus = false;
 
 	/** Коли кожна атака знову доступна (час світу) */
 	TMap<int32, double> AttackReadyTime;
@@ -292,11 +339,25 @@ protected:
 
 	void TickBroken(float DeltaSeconds);
 	void TickApproach(float DeltaSeconds);
-	void OnHealthChanged(const FOnAttributeChangeData& Data);
+	virtual void OnHealthChanged(const FOnAttributeChangeData& Data);
+
+	/** Особливу дію завершено */
+	virtual void EndSpecial();
+	virtual bool IsAttackAllowed(const FigruliaEnemyAttack& Attack) const;
+	void DoSlam(const FigruliaEnemyAttack& Attack);
+
+	/** Оглушити навіть еліту */
+	void ForceStun(float Duration);
 	void Break();
 	void Reassemble();
 	void TickRitual();
-	void Die();
+
+	/** Вийти з тіні за спиною цілі */
+	void Emerge();
+
+	/** Відскочити від цілі після серії */
+	void LeapBack();
+	virtual void Die();
 
 	/** Скинути наказ атаки і поточну дію */
 	void ResetAction(float Cooldown);

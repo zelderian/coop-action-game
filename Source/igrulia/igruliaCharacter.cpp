@@ -20,6 +20,7 @@
 #include "igruliaMovementComponent.h"
 #include "igruliaBalance.h"
 #include "igruliaKael.h"
+#include "igruliaLantern.h"
 #include "igruliaNaomi.h"
 #include "igruliaStatus.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -103,6 +104,10 @@ const UigruliaAttributeSet* AigruliaCharacter::GetAttributeSet() const
 bool AigruliaCharacter::CanJumpInternal_Implementation() const
 {
 	const UigruliaMovementComponent* Move = Cast<UigruliaMovementComponent>(GetCharacterMovement());
+	if (bCarrying)
+	{
+		return Super::CanJumpInternal_Implementation() && JumpCurrentCount == 0 && !Move->IsFalling(); // з лампадою лише звичайний стрибок
+	}
 	return Super::CanJumpInternal_Implementation() || (Move && Move->CanWallJump());
 }
 
@@ -213,6 +218,8 @@ void AigruliaCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AigruliaCharacter, LifeState);
 	DOREPLIFETIME(AigruliaCharacter, bStunned);
+	DOREPLIFETIME(AigruliaCharacter, bCarrying);
+	DOREPLIFETIME(AigruliaCharacter, bVeiled);
 	DOREPLIFETIME(AigruliaCharacter, BleedOutRemaining);
 	DOREPLIFETIME(AigruliaCharacter, ReviveProgress);
 	DOREPLIFETIME(AigruliaCharacter, CurrentReviver);
@@ -405,6 +412,16 @@ void AigruliaCharacter::Server_SetReviveHeld_Implementation(bool bHeld)
 		return;
 	}
 
+	// З лампадою в руках та сама кнопка ставить її на підлогу
+	if (bCarrying)
+	{
+		if (AigruliaLantern* Lantern = AigruliaLantern::Find(GetWorld()))
+		{
+			Lantern->Drop();
+		}
+		return;
+	}
+
 	if (AigruliaCharacter* Target = FindDownedAllyInRange())
 	{
 		if (!Target->CurrentReviver)
@@ -413,6 +430,10 @@ void AigruliaCharacter::Server_SetReviveHeld_Implementation(bool bHeld)
 			Target->CurrentReviver = this;
 			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s starts reviving %s"), *GetName(), *Target->GetName());
 		}
+	}
+	else if (AigruliaLantern* Lantern = AigruliaLantern::Find(GetWorld()))
+	{
+		Lantern->TryPickUp(this);
 	}
 }
 
@@ -480,6 +501,14 @@ void AigruliaCharacter::Tick(float DeltaSeconds)
 	{
 		StunLeft -= DeltaSeconds;
 		bStunned = StunLeft > 0.f;
+	}
+	if (bVeiled)
+	{
+		VeilLeft -= DeltaSeconds;
+		if (VeilLeft <= 0.f || !IsAlive())
+		{
+			SetVeil(0.f);
+		}
 	}
 	StaminaQuiet += DeltaSeconds;
 	const UigruliaAttributeSet* Attributes = GetAttributeSet();
@@ -682,9 +711,18 @@ void AigruliaCharacter::TickInput()
 		{
 			Kael->ThrowOrRecall();
 		}
-		if (PC->WasInputKeyJustPressed(EKeys::R))
+		if (PC->WasInputKeyJustPressed(EKeys::LeftControl))
 		{
-			Kael->Overload();
+			Kael->StepOrPlunge();
+		}
+		Kael->TickEnergyKey(PC->IsInputKeyDown(EKeys::R));
+		if (PC->WasInputKeyJustPressed(EKeys::F))
+		{
+			Kael->DarkWave();
+		}
+		if (PC->WasInputKeyJustPressed(EKeys::C))
+		{
+			Kael->ShadowDash();
 		}
 	}
 	else if (GetHero() == EigruliaHero::Naomi)
@@ -788,8 +826,46 @@ void AigruliaCharacter::HandleDodge()
 {
 	SpendStamina(UigruliaBalance::Get().DodgeCost);
 	StopReviving();
-	InvulnerableUntil = GetWorld()->GetTimeSeconds() + UigruliaBalance::Get().DodgeTime;
+	MakeInvulnerable(UigruliaBalance::Get().DodgeTime);
+	Kael->HandleDodge();
 	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s dodges, stamina %.0f"), *GetName(), GetStamina());
+}
+
+void AigruliaCharacter::MakeInvulnerable(float Duration)
+{
+	InvulnerableUntil = FMath::Max(InvulnerableUntil, GetWorld()->GetTimeSeconds() + Duration);
+}
+
+void AigruliaCharacter::Landed(const FHitResult& Hit)
+{
+	Super::Landed(Hit);
+	if (HasAuthority() && Cast<UigruliaMovementComponent>(GetCharacterMovement())->bPlunging)
+	{
+		Kael->HandlePlungeLanded();
+	}
+}
+
+void AigruliaCharacter::SetVeil(float Duration)
+{
+	VeilLeft = Duration;
+	if (bVeiled != (Duration > 0.f))
+	{
+		bVeiled = Duration > 0.f;
+		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s veil %s"), *GetName(), bVeiled ? TEXT("ON") : TEXT("OFF"));
+		OnRep_Veiled();
+	}
+}
+
+void AigruliaCharacter::OnRep_Veiled()
+{
+	// Заглушка, поки немає прозорого матеріалу: тіло затягує фіолетовою тінню
+	UMaterialInstanceDynamic* Shade = nullptr;
+	if (UMaterialInterface* Glow = bVeiled ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Enemies/M_EnemyGlow.M_EnemyGlow")) : nullptr)
+	{
+		Shade = UMaterialInstanceDynamic::Create(Glow, this);
+		Shade->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.35f, 0.1f, 1.f));
+	}
+	GetMesh()->SetOverlayMaterial(Shade);
 }
 
 void AigruliaCharacter::InterruptAttack()
@@ -824,6 +900,7 @@ float AigruliaCharacter::GetIncomingDamageScale(const FGameplayTagContainer& Typ
 	const AActor* Source = Attacker ? Attacker->GetAvatarActor() : nullptr;
 	if (Source != this && GetWorld()->GetTimeSeconds() < InvulnerableUntil)
 	{
+		Kael->HandleEvade(Source);
 		return 0.f; // ухилився
 	}
 	return Scale * Kael->TryBlock(Source, Damage * Scale);

@@ -17,4 +17,8 @@ public:
 	/** Уся команда в нокауті або мертва. Поки лише напис, екрани поразки у Фазі 4 (4.7) */
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Run")
 	bool bRunLost = false;
+
+	/** Останню карту забігу пройдено */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Run")
+	bool bRunWon = false;
 };

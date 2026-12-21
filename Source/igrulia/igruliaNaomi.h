@@ -21,7 +21,9 @@ enum class EigruliaSpellKind : uint8
 	Spark,		// миттєвий розряд у найближчу ціль перед собою
 	Pillar,		// вибух по площі після телеграфу
 	Storm,		// зона, яка діє кілька секунд
-	Chain		// блискавка перескакує між цілями
+	Chain,		// блискавка перескакує між цілями
+	Wave,		// широка хвиля темряви по землі
+	Veil		// ховає союзника під прицілом, а якщо його немає, то саму Наомі
 };
 
 USTRUCT(BlueprintType)
@@ -73,6 +75,10 @@ struct FigruliaSpell
 	/** Потрібен посох. У прототипі він є одразу */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spell")
 	bool bStaff = false;
+
+	/** Сила еліти, без якої заклинання ще немає в книзі */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spell")
+	EigruliaAbsorb Needs = EigruliaAbsorb::None;
 };
 
 UCLASS()
@@ -88,6 +94,7 @@ public:
 
 	const TArray<FigruliaSpell>& GetSpells() const { return Spells; }
 	const FigruliaSpell* GetCharged() const { return Spells.IsValidIndex(Charged) ? &Spells[Charged] : nullptr; }
+	bool IsKnown(const FigruliaSpell& Spell) const;
 	const FString& GetTyped() const { return Typed; }
 	bool IsMistake() const { return MistakeLeft > 0.f; }
 	bool IsEntering() const { return bEntering; }
@@ -152,6 +159,7 @@ protected:
 
 	void CastSpell(const FigruliaSpell& Spell, const FVector& AimPoint);
 	void CastSpark(const FigruliaSpell& Spell, const FVector& From, const FVector& Direction, float Damage);
+	void CastVeil(const FigruliaSpell& Spell, const FVector& From, const FVector& Direction);
 	void CastChain(const FigruliaSpell& Spell, const FVector& From, const FVector& Direction, float Damage);
 	AActor* FindTarget(const FVector& From, const FVector& Direction, float Range, float HalfAngle) const;
 };

@@ -1,5 +1,6 @@
 #include "igruliaScythe.h"
 #include "igrulia.h"
+#include "igruliaAttributeSet.h"
 #include "igruliaBalance.h"
 #include "igruliaCharacter.h"
 #include "igruliaDamage.h"
@@ -68,16 +69,41 @@ void AigruliaScythe::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 void AigruliaScythe::BeginPlay()
 {
 	Super::BeginPlay();
-	const auto Paint = [](UStaticMeshComponent* Part, const FLinearColor& Color)
+	const auto Paint = [](UStaticMeshComponent* Part, const FLinearColor& Color) -> UMaterialInstanceDynamic*
 	{
 		if (UMaterialInstanceDynamic* Material = Part->CreateDynamicMaterialInstance(0))
 		{
 			Material->SetVectorParameterValue(TEXT("Base Color"), Color);
+			return Material;
 		}
+		return nullptr;
 	};
 	Paint(Handle, FLinearColor(0.05f, 0.03f, 0.03f));
-	Paint(Blade, FLinearColor(0.35f, 0.05f, 0.5f));
-	Paint(BladeTip, FLinearColor(0.35f, 0.05f, 0.5f));
+	BladeMaterials.Add(Paint(Blade, FLinearColor(0.35f, 0.05f, 0.5f)));
+	BladeMaterials.Add(Paint(BladeTip, FLinearColor(0.35f, 0.05f, 0.5f)));
+}
+
+void AigruliaScythe::UpdateGlow()
+{
+	const AigruliaCharacter* Wielder = GetWielder();
+	const UigruliaAttributeSet* Attributes = Wielder ? Wielder->GetAttributeSet() : nullptr;
+	if (!Attributes)
+	{
+		return;
+	}
+	const float Energy = Attributes->GetMana() / FMath::Max(Attributes->GetMaxMana(), 1.f);
+	FLinearColor Color = FMath::Lerp(FLinearColor(0.12f, 0.03f, 0.2f), FLinearColor(0.7f, 0.1f, 1.f), Energy);
+	if (Wielder->GetKael()->IsInfused())
+	{
+		Color = FLinearColor(4.f, 0.3f, 2.2f) * (0.75f + 0.25f * FMath::Sin(GetWorld()->GetTimeSeconds() * 12.f));
+	}
+	for (UMaterialInstanceDynamic* Material : BladeMaterials)
+	{
+		if (Material)
+		{
+			Material->SetVectorParameterValue(TEXT("Base Color"), Color);
+		}
+	}
 }
 
 AigruliaCharacter* AigruliaScythe::GetWielder() const
@@ -133,6 +159,7 @@ void AigruliaScythe::Throw(const FVector& AimPoint)
 	Travelled = 0.f;
 	AwayTime = 0.f;
 	StuckTarget.Reset();
+	Pierced.Reset();
 	OnRep_State();
 	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] %s throws scythe"), *Wielder->GetName());
 }
@@ -161,6 +188,18 @@ void AigruliaScythe::Recall()
 	{
 		igruliaDamage::Hit(Wielder->GetAbilitySystemComponent(), UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(StuckTarget.Get()),
 			UigruliaBalance::Get().RecallDamage, igruliaTags::DamagePhysical());
+
+		// Звичайного ворога притягує до Каэля по низькій дузі
+		AigruliaEnemy* Enemy = Cast<AigruliaEnemy>(StuckTarget.Get());
+		const FVector ToHero = Enemy ? Wielder->GetActorLocation() - Enemy->GetActorLocation() : FVector::ZeroVector;
+		if (Enemy && Enemy->CanFight() && !Enemy->IsElite() && !Enemy->IsLeaping() && ToHero.Size() < UigruliaBalance::Get().PullDistance)
+		{
+			constexpr float AirTime = 0.5f;
+			const FVector Pull = ToHero.GetSafeNormal2D() * FMath::Max(ToHero.Size2D() - 160.f, 0.f) / AirTime;
+			Enemy->Stun(AirTime + 0.6f);
+			Enemy->LaunchCharacter(FVector(Pull.X, Pull.Y, ToHero.Z / AirTime + 490.f * AirTime), true, true);
+			UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] scythe PULLS %s"), *Enemy->GetName());
+		}
 	}
 	ReturnToHand();
 }
@@ -220,11 +259,26 @@ void AigruliaScythe::TickFlight(float DeltaSeconds)
 		{
 			continue; // крізь своїх пролітає
 		}
+		if (Pierced.Contains(Victim))
+		{
+			continue;
+		}
 		const AigruliaPlayerState* Player = Wielder->GetPlayerState<AigruliaPlayerState>();
 		UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] scythe hits %s"), *Victim->GetName());
-		StickTo(Victim, Victim->GetActorLocation() - Direction * 30.f + FVector(0.f, 0.f, 70.f));
-		igruliaDamage::Hit(Wielder->GetAbilitySystemComponent(), Target, Balance.ThrowDamage * (Player ? Player->GetSkillScale() : 1.f), igruliaTags::DamagePhysical());
-		return;
+		Pierced.Add(Victim);
+		const bool bPierce = Wielder->GetKael()->IsInfused();
+		if (!bPierce)
+		{
+			StickTo(Victim, Victim->GetActorLocation() - Direction * 30.f + FVector(0.f, 0.f, 70.f));
+		}
+		if (igruliaDamage::Hit(Wielder->GetAbilitySystemComponent(), Target, Balance.ThrowDamage * (Player ? Player->GetSkillScale() : 1.f), igruliaTags::DamagePhysical()))
+		{
+			Wielder->GetKael()->AddEnergy(Balance.EnergyPerThrowHit);
+		}
+		if (!bPierce)
+		{
+			return;
+		}
 	}
 
 	Travelled += FVector::Dist(Start, Stop);
@@ -242,6 +296,7 @@ void AigruliaScythe::TickFlight(float DeltaSeconds)
 void AigruliaScythe::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	UpdateGlow();
 
 	if (IsInHand())
 	{

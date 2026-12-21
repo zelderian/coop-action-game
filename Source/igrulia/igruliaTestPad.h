@@ -20,7 +20,13 @@ enum class EigruliaPadAction : uint8
 	BecomeKael,
 	BecomeNaomi,
 	/** Рівень і вибір відлуння, щоб перевірити їх без бою */
-	GiveReward
+	GiveReward,
+	/** Уся команда починає забіг з двору фортеці */
+	StartRun,
+	/** Одразу в тронний зал, щоб перевірити стража й боса */
+	GoToBoss,
+	/** Відкрити всі поглинуті сили тому, хто став */
+	LearnPowers
 };
 
 UCLASS()

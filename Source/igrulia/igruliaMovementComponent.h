@@ -52,9 +52,13 @@ public:
 	// ----- Ухилення: короткий ривок по землі. Передається на сервер разом з рухом -----
 
 	void RequestDodge() { bWantsDodge = true; }
+
+	/** Ривок щойно був: удар стає ударом з ривка */
+	bool JustDodged() const;
 	bool IsDodging() const { return DodgeLeft > 0.f; }
 
 	virtual float GetMaxSpeed() const override;
+	virtual float GetGravityZ() const override;
 	virtual FRotator ComputeOrientToMovementRotation(const FRotator& CurrentRotation, float DeltaTime, FRotator& DeltaRotation) const override;
 	virtual float GetMaxAcceleration() const override;
 	virtual void CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration) override;
@@ -66,6 +70,9 @@ public:
 	bool bWantsDodge = false;
 	bool bAttacking = false;
 	bool bCasting = false;
+
+	/** Каэль падає з косою вниз. Кінчається на землі */
+	bool bPlunging = false;
 	float DodgeLeft = 0.f;
 	float DodgeCooldownLeft = 0.f;
 	FVector DodgeDirection = FVector::ForwardVector;
@@ -83,6 +90,10 @@ protected:
 
 private:
 	void TryDodge();
+	double LastDodgeTime = -10.0;
+
+	/** Ривок у повітрі один до приземлення */
+	bool bAirDodgeUsed = false;
 
 	FVector MantleTarget = FVector::ZeroVector;
 	bool bMantleTargetValid = false;

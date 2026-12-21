@@ -10,7 +10,9 @@
 #include "igruliaTags.h"
 #include "igruliaEnemyData.generated.h"
 
+class AigruliaEnemy;
 class UAnimSequence;
+class USoundBase;
 class USkeletalMesh;
 class UStaticMesh;
 class UMaterialInterface;
@@ -22,7 +24,8 @@ enum class EigruliaWeaponStyle : uint8
 	Sword,
 	Halberd,
 	Bow,
-	Staff
+	Staff,
+	Daggers
 };
 
 /** Анімація дії. Час замаху й удару береться з даних атаки, анімація сама підганяється під нього */
@@ -109,6 +112,18 @@ struct FigruliaEnemyAttack
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attack")
 	bool bWave = false;
 
+	/** Удар об землю: коло радіуса Reach навколо ворога. Можна вийти з кола або перестрибнути. Вибиває лампаду з рук */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attack")
+	bool bSlam = false;
+
+	/** Випад: скільки пролітає вперед перед ударом (см) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attack")
+	float Lunge = 0.f;
+
+	/** На яких фазах боса доступна: 1 = лицар, 2 = збирач, 4 = темрява (можна скласти). 0 = завжди */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attack")
+	int32 Stages = 0;
+
 	/** Своя пауза між такими атаками (с) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attack")
 	float Cooldown = 0.f;
@@ -183,6 +198,43 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attack")
 	TArray<FigruliaEnemyAttack> ExtraAttacks;
 
+	/** Ударів у серії. 1 = звичайна атака. Пауза між ударами = SecondWindupTime */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attack", meta = (ClampMin = "1"))
+	int32 ComboHits = 1;
+
+	/** Частка шкоди всіх ударів серії, крім останнього */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attack", meta = (ClampMin = "0", ClampMax = "1"))
+	float ComboDamageScale = 0.4f;
+
+	// ----- Тіньовий асасин -----
+
+	/** Зникає і з'являється за спиною найсамотнішого гравця. Після серії відскакує */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shadow")
+	bool bShadow = false;
+
+	/** Скільки його не видно (с) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shadow", meta = (EditCondition = "bShadow"))
+	float VanishTime = 1.6f;
+
+	/** Попередження: очі й звук перед атакою (с). Удар у цей час оглушує його на StunTime */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shadow", meta = (EditCondition = "bShadow"))
+	float EmergeTime = 0.8f;
+
+	/** На якій відстані за спиною виходить (см) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shadow", meta = (EditCondition = "bShadow"))
+	float EmergeDistance = 190.f;
+
+	/** На скільки довше чекає, якщо поруч із ціллю напарник (с) */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shadow", meta = (EditCondition = "bShadow"))
+	float TogetherDelay = 3.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shadow", meta = (EditCondition = "bShadow"))
+	TObjectPtr<USoundBase> EmergeSound;
+
+	/** Положення ока від голови: вперед, убік, вгору */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shadow", meta = (EditCondition = "bShadow"))
+	FVector EyeOffset = FVector(15.f, 4.f, 9.f);
+
 	// ----- Еліта -----
 
 	/** Б'ється сам: рядові розступаються. Після перемоги кожен гравець вибирає відлуння */
@@ -200,6 +252,22 @@ public:
 	/** Досвід кожному гравцеві за перемогу */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stats")
 	int32 XpReward = 10;
+
+	/** Що команда поглинає з нього після першої перемоги */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Elite")
+	EigruliaAbsorb Absorb = EigruliaAbsorb::None;
+
+	/** Ім'я на великій смузі HP вгорі екрана (страж, бос). Порожнє = звичайна смужка над головою */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Elite")
+	FString Title;
+
+	/** Далі цієї відстані від свого місця не відходить, і звідти його не поранити (см). 0 = без прив'язки */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Elite")
+	float LeashRadius = 0.f;
+
+	/** Власний клас для ворога з особливими правилами (бос). Порожній = звичайний */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Elite")
+	TSubclassOf<AigruliaEnemy> ActorClass;
 
 	// ----- Типи шкоди -----
 

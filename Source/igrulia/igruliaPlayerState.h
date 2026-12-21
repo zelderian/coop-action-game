@@ -32,6 +32,9 @@ public:
 	/** Сервер: один раз видає навички, стартові атрибути й тег команди */
 	void InitializeAbilitySystem();
 
+	/** Сервер: перехід на нову карту, стан іде в новий PlayerState */
+	virtual void CopyProperties(APlayerState* PlayerState) override;
+
 	/** Сервер: повне HP (для відродження) */
 	void RestoreFullHealth();
 
@@ -59,6 +62,20 @@ public:
 
 	UFUNCTION(Server, Reliable)
 	void Server_ChooseEcho(int32 Index);
+
+	// ----- Поглинуті сили еліт (назавжди) -----
+
+	bool HasAbsorbed(EigruliaAbsorb Power) const;
+
+	/** Сервер: перша перемога над такою елітою відкриває її силу */
+	void Absorb(EigruliaAbsorb Power);
+
+	/** Сервер: що гравець приніс зі свого профілю */
+	void SetAbsorbed(uint8 Bits) { Absorbed = Bits; }
+	uint8 GetAbsorbed() const { return Absorbed; }
+
+	/** Напис про нову силу, порожній = нічого */
+	FString GetNotice() const;
 
 	// ----- Підсумкові множники -----
 
@@ -89,6 +106,11 @@ protected:
 	TSubclassOf<UGameplayEffect> InitStatsEffect;
 
 	bool bAbilitySystemInitialized = false;
+
+	/** Прийшов з попередньої карти: HP і ресурс звідти */
+	bool bTravelled = false;
+	float TravelHealth = 0.f;
+	float TravelResource = 0.f;
 	float BaseMaxHealth = 100.f;
 	float BaseMaxStamina = 100.f;
 
@@ -110,6 +132,15 @@ protected:
 
 	UPROPERTY(Replicated)
 	TArray<EigruliaEcho> Echoes;
+
+	UPROPERTY(Replicated)
+	uint8 Absorbed = 0;
+
+	FString Notice;
+	double NoticeEnds = -1.0;
+
+	UFUNCTION(Client, Reliable)
+	void Client_Absorbed(EigruliaAbsorb Power, uint8 Bits);
 
 	/** Три варіанти, які бачить тільки власник */
 	UPROPERTY(Replicated)

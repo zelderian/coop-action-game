@@ -65,6 +65,31 @@ namespace
 		}
 	}
 
+	FigruliaArmPose DaggerPose(EStage Stage, bool bSecond)
+	{
+		// Руки б'ють по черзі: перший і третій удар правою, другий лівою
+		const FVector RightGuard(34, 22, 112), LeftGuard(38, -18, 118);
+		const FVector RightEdge(0.7, -0.4, 0.6), LeftEdge(0.7, 0.4, 0.6);
+		switch (Stage)
+		{
+		case EStage::Ready:
+			return bSecond ? WithLeft(Pose(FVector(26, 12, 108), RightEdge, -32, 4), FVector(-6, -42, 142), 1.f, FVector(-0.3, -0.5, 0.8))
+				: WithLeft(Pose(FVector(-6, 42, 142), FVector(-0.3, 0.5, 0.8), 32, 4), FVector(30, -10, 112), 1.f, LeftEdge);
+		case EStage::Contact:
+			return bSecond ? WithLeft(Pose(FVector(12, 26, 104), RightEdge, 10, 16), FVector(58, 4, 120), 1.f, FVector(1, 0.2, 0))
+				: WithLeft(Pose(FVector(58, -4, 120), FVector(1, -0.2, 0), -10, 16), FVector(12, -26, 104), 1.f, LeftEdge);
+		case EStage::Follow:
+			return bSecond ? WithLeft(Pose(FVector(8, 30, 104), RightEdge, 30, 18), FVector(40, 26, 96), 1.f, FVector(0.4, 0.8, -0.4))
+				: WithLeft(Pose(FVector(40, -26, 96), FVector(0.4, -0.8, -0.4), -30, 18), FVector(8, -30, 104), 1.f, LeftEdge);
+		case EStage::Raise:
+			return WithLeft(Pose(FVector(14, 40, 168), FVector(0.3, 0.2, 0.9), 0, 10), FVector(14, -40, 168), 1.f, FVector(0.3, -0.2, 0.9));
+		case EStage::Slump:
+			return WithLeft(Pose(FVector(30, 26, 72), FVector(0.6, 0.2, -0.7), 0, 28), FVector(30, -26, 72), 1.f, FVector(0.6, -0.2, -0.7));
+		default:
+			return WithLeft(Pose(RightGuard, RightEdge, 8, 14), LeftGuard, 1.f, LeftEdge);
+		}
+	}
+
 	FigruliaArmPose HalberdPose(EStage Stage, int32 Attack)
 	{
 		const bool bSweep = Attack == 1;
@@ -245,9 +270,10 @@ void UigruliaEnemyAnim::Compute(float DeltaSeconds, FigruliaEnemyAnimState& Out)
 		{
 		case EigruliaAttackPhase::Windup:
 			// Замах одразу після удару = другий удар серії
-			bSecondStrike = LastPhase == static_cast<uint8>(EigruliaAttackPhase::Strike);
+			bSecondStrike = LastPhase == static_cast<uint8>(EigruliaAttackPhase::Strike) && !bSecondStrike;
 			Clip = bSecondStrike ? Data->SecondAttackClip : Data->GetAttackClip(Attack);
 			break;
+		case EigruliaAttackPhase::Special:
 		case EigruliaAttackPhase::Ritual:	Clip = Data->RitualClip; break;
 		case EigruliaAttackPhase::Stunned:	Clip = Data->StunClip; break;
 		case EigruliaAttackPhase::Signal:	Clip = Data->SignalClip; break;
@@ -295,8 +321,13 @@ void UigruliaEnemyAnim::Compute(float DeltaSeconds, FigruliaEnemyAnimState& Out)
 		Stage = EStage::Slump;
 		WantedClipTime = PhaseTime;
 		break;
+	case EigruliaAttackPhase::Emerge:
+		Stage = EStage::Raise;
+		bClip = false;
+		break;
 	case EigruliaAttackPhase::Signal:
 	case EigruliaAttackPhase::Ritual:
+	case EigruliaAttackPhase::Special:
 		Stage = EStage::Raise;
 		WantedClipTime = PhaseTime;
 		break;
@@ -323,6 +354,7 @@ void UigruliaEnemyAnim::Compute(float DeltaSeconds, FigruliaEnemyAnimState& Out)
 	case EigruliaWeaponStyle::Halberd:	Wanted = HalberdPose(Stage, Attack); break;
 	case EigruliaWeaponStyle::Bow:		Wanted = BowPose(Stage, AimPitch); break;
 	case EigruliaWeaponStyle::Staff:	Wanted = StaffPose(Stage, Phase == EigruliaAttackPhase::Ritual); break;
+	case EigruliaWeaponStyle::Daggers:	Wanted = DaggerPose(Stage, bSecondStrike); break;
 	default:							Wanted = SwordPose(Stage, bSecondStrike); break;
 	}
 	if (Data->bHasShield)

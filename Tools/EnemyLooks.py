@@ -72,6 +72,12 @@ def dress_all():
     dress("DA_BlackKnight", "Cylinder", [4, 0, 9], [0.28, 0.24, 0.32], weapon_style=style.SWORD, mesh_scale=1.25,
           weapon_length=1.6, body_color=color(0.012, 0.012, 0.018))
 
+    dress("DA_ShadowAssassin", "Sphere", [-3, 0, 10], [0.27, 0.23, 0.36], weapon_style=style.DAGGERS, mesh_scale=0.97,
+          attack_clip=nothing, second_attack_clip=nothing, body_color=color(0.02, 0.008, 0.03))
+
+    dress("DA_GateGuard", "Cylinder", [4, 0, 9], [0.3, 0.26, 0.34], weapon_style=style.SWORD, mesh_scale=1.35)
+    dress("DA_Magister", "Cylinder", [3, 0, 12], [0.26, 0.23, 0.42], weapon_style=style.SWORD, mesh_scale=1.3)
+
 
 if __name__ == "__main__":
     dress_all()

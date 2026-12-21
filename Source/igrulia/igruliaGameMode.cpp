@@ -10,7 +10,10 @@
 #include "igruliaEnemyData.h"
 #include "igruliaDamage.h"
 #include "igruliaBalance.h"
+#include "igruliaRun.h"
 #include "igruliaTags.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "AbilitySystemComponent.h"
 #include "EngineUtils.h"
 #include "GameFramework/Controller.h"
@@ -21,6 +24,31 @@ AigruliaGameMode::AigruliaGameMode()
 	PlayerStateClass = AigruliaPlayerState::StaticClass();
 	GameStateClass = AigruliaGameState::StaticClass();
 	DebugEnemyClass = AigruliaEnemy::StaticClass();
+
+	// Клієнти не відключаються під час зміни карти, PlayerState передає свій стан новому
+	bUseSeamlessTravel = true;
+}
+
+void AigruliaGameMode::TravelTo(const FString& Map)
+{
+	if (bTravelling || Map.IsEmpty())
+	{
+		return;
+	}
+	bTravelling = true;
+	bUseSeamlessTravel = true;
+	GetGameInstance()->GetSubsystem<UigruliaRunSubsystem>()->ContinueRun();
+	UE_LOG(Logigrulia, Log, TEXT("[TEST][SERVER] TRAVEL to %s"), *Map);
+	GetWorld()->ServerTravel(GetNetMode() == NM_Standalone ? Map : Map + TEXT("?listen"));
+}
+
+void AigruliaGameMode::StartNewRun()
+{
+	if (!bTravelling)
+	{
+		TravelTo(FirstMap);
+		GetGameInstance()->GetSubsystem<UigruliaRunSubsystem>()->BeginNewRun();
+	}
 }
 
 void AigruliaGameMode::CheckTeamWipe()
@@ -129,7 +157,7 @@ void AigruliaGameMode::SpawnEnemiesAt(const FVector& Center, const FRotator& Fac
 AigruliaEnemy* AigruliaGameMode::SpawnEnemy(const FVector& Location, const FRotator& Facing, UigruliaEnemyData* Data)
 {
 	const FTransform Transform(FRotator(0.f, Facing.Yaw, 0.f), Location);
-	AigruliaEnemy* Enemy = GetWorld()->SpawnActorDeferred<AigruliaEnemy>(DebugEnemyClass, Transform, nullptr, nullptr,
+	AigruliaEnemy* Enemy = GetWorld()->SpawnActorDeferred<AigruliaEnemy>(Data && Data->ActorClass ? Data->ActorClass.Get() : DebugEnemyClass.Get(), Transform, nullptr, nullptr,
 		ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
 	if (Enemy)
 	{
@@ -190,6 +218,7 @@ void AigruliaGameMode::HandleEnemyKilled(AigruliaEnemy* Enemy, AigruliaPlayerSta
 		if (Enemy->IsElite())
 		{
 			Player->QueueEchoOffer(Enemy->GetAffix());
+			Player->Absorb(Enemy->GetData()->Absorb);
 		}
 	}
 	if (Killer)

@@ -52,10 +52,22 @@ public:
 	/** Ворог загинув: досвід усім, надбавка тому, хто добив, відлуння за еліту */
 	void HandleEnemyKilled(class AigruliaEnemy* Enemy, class AigruliaPlayerState* Killer);
 
+	/** Уся команда переходить на карту. HP, рівень, відлуння і герой переносяться, мертві повертаються */
+	void TravelTo(const FString& Map);
+
+	/** Почати забіг спочатку з першої карти */
+	void StartNewRun();
+
 	/** Множник шкоди між гравцями однієї команди (0 = шкоди немає) */
 	float GetFriendlyFireScale() const { return bFriendlyFire ? FriendlyFireDamageScale : 0.f; }
 
 protected:
+
+	/** З якої карти починається забіг */
+	UPROPERTY(EditDefaultsOnly, Category="Run")
+	FString FirstMap = TEXT("/Game/Maps/Lvl_FortressYard");
+
+	bool bTravelling = false;
 
 	/** Кого спавнить команда SpawnEnemy */
 	UPROPERTY(EditDefaultsOnly, Category="Enemies")

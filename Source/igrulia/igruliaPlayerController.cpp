@@ -8,8 +8,10 @@
 #include "Blueprint/UserWidget.h"
 #include "igrulia.h"
 #include "igruliaGameMode.h"
+#include "igruliaGameState.h"
 #include "igruliaCharacter.h"
 #include "igruliaPlayerState.h"
+#include "igruliaProfile.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
 #include "Widgets/Input/SVirtualJoystick.h"
@@ -17,6 +19,10 @@
 void AigruliaPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
+	if (IsLocalController())
+	{
+		Server_LoadAbsorbed(UigruliaProfile::LoadAbsorbed());
+	}
 
 	// only spawn touch controls on local player controllers
 	if (IsLocalPlayerController() && ShouldUseTouchControls())
@@ -57,6 +63,16 @@ void AigruliaPlayerController::Tick(float DeltaSeconds)
 		}
 	}
 
+	// Забіг скінчився: хост починає новий
+	const AigruliaGameState* Run = GetWorld()->GetGameState<AigruliaGameState>();
+	if (HasAuthority() && IsLocalController() && Run && (Run->bRunLost || Run->bRunWon) && WasInputKeyJustPressed(EKeys::Enter))
+	{
+		if (AigruliaGameMode* GameMode = GetWorld()->GetAuthGameMode<AigruliaGameMode>())
+		{
+			GameMode->StartNewRun();
+		}
+	}
+
 	// На клієнті теж: коли зникає тіло, рушій скидає камеру вже після команди сервера
 	if (!GetPawn() && (HasAuthority() || IsLocalController()))
 	{
@@ -67,6 +83,20 @@ void AigruliaPlayerController::Tick(float DeltaSeconds)
 			UpdateSpectateTarget();
 		}
 	}
+}
+
+void AigruliaPlayerController::Server_LoadAbsorbed_Implementation(uint8 Bits)
+{
+	if (AigruliaPlayerState* State = GetPlayerState<AigruliaPlayerState>())
+	{
+		State->SetAbsorbed(Bits);
+	}
+}
+
+void AigruliaPlayerController::ForgetAbsorbed()
+{
+	UigruliaProfile::SaveAbsorbed(0);
+	Server_LoadAbsorbed(0);
 }
 
 void AigruliaPlayerController::UpdateSpectateTarget()

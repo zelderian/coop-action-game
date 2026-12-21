@@ -113,7 +113,8 @@ def unit(name, cost, first_wave, max_alive):
 director = spawn(unreal.igruliaWaveDirector, (0, 0, 0), name="WaveDirector", folder="Start")
 director.set_editor_property("units", [
     unit("DA_Swordsman", 1, 1, 12), unit("DA_Archer", 2, 2, 4), unit("DA_Halberdier", 2, 2, 4), unit("DA_DarkPriest", 3, 3, 2)])
-director.set_editor_property("elite", enemy("DA_BlackKnight"))
+director.set_editor_property("elites", [enemy("DA_BlackKnight"), enemy("DA_ShadowAssassin")])
+director.set_editor_property("next_map", "/Game/Maps/Lvl_CathedralHall")
 director.set_editor_property("portal_location", unreal.Vector(3300, 250, 0))
 director.set_editor_property("spawn_points", [unreal.Vector(*p) for p in (
     (4700, 0, 20), (750, 4250, 20), (-1250, -4250, 20), (-4700, -1800, 20))])

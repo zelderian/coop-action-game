@@ -81,7 +81,13 @@ public:
 	/** Чи йде зараз ритуал над цим ядром */
 	bool IsBeingRevived(const AigruliaEnemy* Fallen) const;
 
+	/** Живий гравець, який найдалі від напарників. Один у грі = він сам */
+	AigruliaCharacter* FindLoneliestPlayer() const;
+
 private:
+	/** Відстань до найближчого живого напарника */
+	float AllyDistance(const AigruliaCharacter* Player) const;
+
 	TArray<TWeakObjectPtr<AigruliaEnemy>> Enemies;
 	TMap<TWeakObjectPtr<AigruliaCharacter>, FigruliaSquad> Squads;
 	TMap<TWeakObjectPtr<AigruliaEnemy>, FigruliaPerch> Perches;

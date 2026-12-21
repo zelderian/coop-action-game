@@ -5,4 +5,5 @@ void AigruliaGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AigruliaGameState, bRunLost);
+	DOREPLIFETIME(AigruliaGameState, bRunWon);
 }

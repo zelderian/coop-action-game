@@ -89,6 +89,19 @@ void AigruliaTestPad::OnTriggerOverlap(UPrimitiveComponent* OverlappedComponent,
 		Player->GetPlayerState<AigruliaPlayerState>()->QueueEchoOffer(static_cast<EigruliaAffix>(FMath::RandRange(1, 3)));
 		break;
 
+	case EigruliaPadAction::StartRun:
+		GameMode->StartNewRun();
+		break;
+
+	case EigruliaPadAction::GoToBoss:
+		GameMode->TravelTo(TEXT("/Game/Maps/Lvl_ThroneHall"));
+		break;
+
+	case EigruliaPadAction::LearnPowers:
+		Player->GetPlayerState<AigruliaPlayerState>()->Absorb(EigruliaAbsorb::DarkWave);
+		Player->GetPlayerState<AigruliaPlayerState>()->Absorb(EigruliaAbsorb::Shadow);
+		break;
+
 	case EigruliaPadAction::ClearEnemies:
 		GameMode->DebugClearEnemies();
 		break;
